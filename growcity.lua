@@ -1475,6 +1475,7 @@ local function findRefs()
     if not getgc then
         return false, "Executor tidak punya getgc()"
     end
+    local gcActor, gcActorNow = nil, -1 -- GrowCity: kandidat aktor pemain (GC v1.0.5)
     for _, v in ipairs(getgc(true)) do
         local tv = type(v)
         if tv == "table" then
@@ -1499,6 +1500,24 @@ local function findRefs()
             if not Refs.State then
                 local ok, isHolder = pcall(isStateHolder, v)
                 if ok and isHolder then Refs.State = rawget(v, "state") end
+            end
+            if not Refs.State then
+                -- GrowCity tidak punya state-holder: state pemain adalah objek
+                -- aktor itu sendiri (x/y/vx/vy/facing/grounded langsung di
+                -- tabelnya). Kenali dari userId pemain lokal + tabel api, dan
+                -- ambil salinan yang field 'now'-nya paling segar (GC v1.0.5).
+                local okA, isActor = pcall(function()
+                    return rawget(v, "userId") == LocalPlayer.UserId
+                        and type(rawget(v, "api")) == "table"
+                        and type(rawget(v, "x")) == "number" and type(rawget(v, "y")) == "number"
+                        and type(rawget(v, "vx")) == "number" and type(rawget(v, "vy")) == "number"
+                end)
+                if okA and isActor then
+                    local nw = rawget(v, "now")
+                    if type(nw) ~= "number" or nw >= gcActorNow then
+                        gcActor, gcActorNow = v, (type(nw) == "number" and nw or 0)
+                    end
+                end
             end
             if not Refs.Menu then
                 local ok, isMenu = pcall(function()
@@ -1540,6 +1559,10 @@ local function findRefs()
         end
         if Refs.World and Refs.Inv and Refs.SetTile and Refs.State and Refs.Punch
             and Refs.Menu and Refs.Gems and Refs.Hud and Refs.Others then break end
+    end
+    if not Refs.State and gcActor then
+        local actor = gcActor
+        Refs.State = function() return actor end
     end
     return Refs.World ~= nil
 end
@@ -8766,7 +8789,7 @@ BootMark("F: mau bikin window")
 local Window = I18N.wrap(WindUI:CreateWindow({
     Title = "GrowCity",
     Icon = "sprout",
-    Author = "GC v1.0.4 | Tester",
+    Author = "GC v1.0.5 | Tester",
     Folder = "KzoyzCity",
     Size = UDim2.fromOffset(640, 380),
     Theme = "Dark",

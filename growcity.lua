@@ -76,7 +76,12 @@ local SetTileRemote = WorldRemotes:FindFirstChild("SetTile")
 
 local ItemDB = require(Shared.ItemDB)
 local InventoryModule = require(Shared.Inventory)
-local NetOk, Net = pcall(require, Shared.Net)
+-- GrowCity TIDAK punya Shared.Net: dot-index "Shared.Net" melempar error
+-- SEBELUM pcall sempat jalan (argumen dievaluasi lebih dulu), jadi script
+-- mati tepat di baris ini sebelum label boot pertama (GC v1.0.3).
+-- FindFirstChild mengembalikan nil dengan aman, pola yang sama seperti
+-- Roles/Sfx di bawah.
+local NetOk, Net = pcall(require, Shared:FindFirstChild("Net"))
 BootMark("A: ItemDB + Inventory ke-require")
 
 local GameGui = PlayerGui:WaitForChild("GameGui")
@@ -8710,7 +8715,7 @@ BootMark("F: mau bikin window")
 local Window = I18N.wrap(WindUI:CreateWindow({
     Title = "GrowCity",
     Icon = "sprout",
-    Author = "GC v1.0.2 | Tester",
+    Author = "GC v1.0.3 | Tester",
     Folder = "KzoyzCity",
     Size = UDim2.fromOffset(640, 380),
     Theme = "Dark",

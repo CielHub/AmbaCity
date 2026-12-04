@@ -1,6 +1,6 @@
--- GrowCity Probe v1 -- memetakan struktur modul game untuk porting AmbaHub -> GrowCity.
+-- GrowCity Probe v2 -- memetakan struktur modul game untuk porting AmbaHub -> GrowCity.
 -- Aman: tidak ada WaitForChild tanpa batas, semua require dibungkus pcall.
--- Hasil tampil sebagai panel di layar (screenshot) + print di console.
+-- Hasil OTOMATIS DISALIN ke clipboard (tempel ke chat) + tampil sebagai panel di layar.
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -20,7 +20,7 @@ local function childNames(inst, limit)
     return #names > 0 and table.concat(names, ", ") or "(kosong)"
 end
 
-add("== GROWCITY PROBE v1 ==")
+add("== GROWCITY PROBE v2 ==")
 local okExec, execName = pcall(function()
     return (identifyexecutor and identifyexecutor()) or "?"
 end)
@@ -127,7 +127,18 @@ end
 add("[workspace] " .. childNames(workspace, 30))
 
 for _, s in ipairs(lines) do print(s) end
-pcall(function() if setclipboard then setclipboard(table.concat(lines, "\n")) end end)
+
+-- Salin output ke clipboard supaya user tinggal tempel ke chat.
+local function copyText(t)
+    local f = setclipboard or toclipboard
+    if type(f) == "function" then return pcall(f, t) end
+    return false
+end
+local copied = copyText(table.concat(lines, "\n"))
+table.insert(lines, 2, copied
+    and ">> OUTPUT SUDAH DISALIN: tempel (paste) ke chat Muse <<"
+    or ">> SALIN OTOMATIS GAGAL: screenshot panel ini <<")
+copyText(table.concat(lines, "\n"))
 
 -- Panel GUI sederhana (tanpa library luar)
 local gui = Instance.new("ScreenGui")

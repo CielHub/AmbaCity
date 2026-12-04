@@ -33,7 +33,13 @@ local LocalPlayer = Players.LocalPlayer
 local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
-local WorldRemotes = ReplicatedStorage:WaitForChild("WorldRemotes")
+-- GrowCity: folder remote bernama "Remotes" (di Growlock "WorldRemotes"), dan
+-- WaitForChild tanpa batas di sini membuat script menggantung sebelum window
+-- sempat muncul (perbaikan GC v1.0.1). Kalau dua-duanya tidak ada, pakai Folder
+-- kosong supaya semua FindFirstChild di bawah gagal dengan aman, bukan error.
+local WorldRemotes = ReplicatedStorage:FindFirstChild("WorldRemotes")
+    or ReplicatedStorage:FindFirstChild("Remotes")
+    or Instance.new("Folder")
 -- Remote lama (versi game sebelum ByteNet). Hanya dipakai kalau fungsi baru tidak ada.
 local SetTileRemote = WorldRemotes:FindFirstChild("SetTile")
 
@@ -8655,7 +8661,7 @@ end)() end
 local Window = I18N.wrap(WindUI:CreateWindow({
     Title = "GrowCity",
     Icon = "sprout",
-    Author = "GC v1.0.0 | Tester",
+    Author = "GC v1.0.1 | Tester",
     Folder = "KzoyzCity",
     Size = UDim2.fromOffset(640, 380),
     Theme = "Dark",

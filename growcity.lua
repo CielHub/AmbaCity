@@ -10,6 +10,37 @@ local function alive()
     return G.__GrowCity == Session
 end
 
+-- GC v1.0.2: label checkpoint bootstrap. Kalau script mati di tengah load,
+-- label kecil ini membeku di tahap terakhir yang BERHASIL dilewati, jadi titik
+-- matinya langsung ketahuan dari screenshot (tanpa perlu buka console).
+local BootGui, BootText
+local function BootMark(stage)
+    G.__GrowCityBoot = stage
+    pcall(function()
+        if not BootText then
+            local plr = game:GetService("Players").LocalPlayer
+            local pg = plr and plr:FindFirstChild("PlayerGui")
+            if not pg then return end
+            BootGui = Instance.new("ScreenGui")
+            BootGui.Name = "GCBoot"
+            BootGui.ResetOnSpawn = false
+            local lb = Instance.new("TextLabel")
+            lb.Size = UDim2.new(0, 520, 0, 22)
+            lb.Position = UDim2.new(0, 8, 0, 8)
+            lb.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+            lb.BackgroundTransparency = 0.35
+            lb.TextColor3 = Color3.fromRGB(120, 255, 140)
+            lb.Font = Enum.Font.Code
+            lb.TextSize = 14
+            lb.TextXAlignment = Enum.TextXAlignment.Left
+            lb.Parent = BootGui
+            BootGui.Parent = pg
+            BootText = lb
+        end
+        BootText.Text = "  GC boot: " .. stage
+    end)
+end
+
 do
     local getId = getthreadidentity or get_thread_identity or getidentity or (syn and syn.get_thread_identity)
     if type(getId) == "function" then pcall(function() Session.Ident = getId() end) end
@@ -46,6 +77,7 @@ local SetTileRemote = WorldRemotes:FindFirstChild("SetTile")
 local ItemDB = require(Shared.ItemDB)
 local InventoryModule = require(Shared.Inventory)
 local NetOk, Net = pcall(require, Shared.Net)
+BootMark("A: ItemDB + Inventory ke-require")
 
 local GameGui = PlayerGui:WaitForChild("GameGui")
 local ParticlesOk, ParticlesModule = pcall(function() return require(GameGui:FindFirstChild("Particles")) end)
@@ -71,12 +103,26 @@ local MenuModOk, MenuModule = pcall(function()
     end
     return require(direct) -- sengaja error kalau tidak ada (perilaku lama: MenuModOk = false)
 end)
+BootMark("B: WorldMenu = " .. tostring(MenuModOk))
 local RolesOk, RolesModule = pcall(require, Shared:FindFirstChild("Roles"))
 local SfxOk, SfxModule = pcall(require, Shared:FindFirstChild("Sfx"))
 
-local WindUI = loadstring(game:HttpGet(
-    "https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"
-))()
+-- WindUI dibungkus pcall (GC v1.0.2): kalau HttpGet/loadstring gagal di
+-- executor ini, errornya tampil di label boot, bukan mati diam-diam.
+local WindUI
+do
+    local okW, resW = pcall(function()
+        return loadstring(game:HttpGet(
+            "https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"
+        ))()
+    end)
+    if okW and resW then
+        WindUI = resW
+        BootMark("C: WindUI OK")
+    else
+        BootMark("C: WindUI GAGAL: " .. tostring(resW):sub(1, 90))
+    end
+end
 
 ---------------------------------------------------------------------
 -- PENGATURAN & DATA
@@ -1057,6 +1103,7 @@ local function notify(title, content, dur)
     end)
 end
 
+BootMark("D: data + bahasa OK")
 ---------------------------------------------------------------------
 -- CONFIG: simpan & muat pengaturan otomatis
 ---------------------------------------------------------------------
@@ -1209,6 +1256,7 @@ Config.add("Pabrik", Pabrik, {
 })
 Config.add("Bahasa", I18N, { "Saved", "Ask" })
 I18N.Lang = (I18N.Saved == "en") and "en" or "id"
+BootMark("E: config OK")
 
 ---------------------------------------------------------------------
 -- STATISTIK SESI & NOTIFIKASI DISCORD (data; tampilan ada di tab Statistik / Discord)
@@ -8658,10 +8706,11 @@ do (function()
     if chosen then Config.save(true) end
 end)() end
 
+BootMark("F: mau bikin window")
 local Window = I18N.wrap(WindUI:CreateWindow({
     Title = "GrowCity",
     Icon = "sprout",
-    Author = "GC v1.0.1 | Tester",
+    Author = "GC v1.0.2 | Tester",
     Folder = "KzoyzCity",
     Size = UDim2.fromOffset(640, 380),
     Theme = "Dark",
@@ -8669,6 +8718,8 @@ local Window = I18N.wrap(WindUI:CreateWindow({
     SideBarWidth = 150,
     ToggleKey = Enum.KeyCode.Insert,  -- PC: tekan Insert untuk buka/tutup menu
 }))
+BootMark("G: window jadi")
+task.delay(6, function() if BootGui then pcall(function() BootGui:Destroy() end) end end)
 -- Tombol minimize muncul di mobile DAN PC (OnlyMobile=false), bisa digeser.
 -- Cadangan PC: kalau tombol susah dicari, tekan Insert.
 pcall(function()

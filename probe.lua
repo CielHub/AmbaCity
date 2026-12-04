@@ -1,8 +1,10 @@
--- GrowCity Probe v5 -- tiga pertanyaan sisa:
--- A) format sel fg/bg di world (angka id item, atau table?)
--- B) objek pemain lokal (yang punya x, y, vx, vy) ada di mana?
--- C) upvalue fungsi gerak (PlayerMotion.step dkk): state pemain jadi upvalue?
--- D) instans Inventory: isi counts/order + sifat 'changed'
+-- GrowCity Probe v6 -- berburu lapisan input & aksi:
+-- 1) isi tabel 'api' milik aktor pemain lokal (65 kunci)
+-- 2) field tabel di aktor (mana yang motion-state: pressed/movingX)
+-- 3) instans InputSampler
+-- 4) fungsi game yang memegang ActionRemote sebagai upvalue (kandidat
+--    fungsi punch/place) + fungsi yang memegang aktor sebagai upvalue
+-- 5) kunci modul WorldInteractions, DropBox, DropRenderer
 -- Jalanin SAAT di dalam world. Hasil: panel + otomatis disalin ke clipboard.
 
 local Players = game:GetService("Players")
@@ -10,10 +12,12 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local LocalPlayer = Players.LocalPlayer
 local PlayerGui = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
 local Shared = ReplicatedStorage:FindFirstChild("Shared")
+local Remotes = ReplicatedStorage:FindFirstChild("Remotes") or ReplicatedStorage:FindFirstChild("WorldRemotes")
+local ActionRemote = Remotes and Remotes:FindFirstChild("ActionRemote")
 
 local lines = {}
 local function add(s) table.insert(lines, tostring(s)) end
-add("== GROWCITY PROBE v5 ==")
+add("== GROWCITY PROBE v6 ==")
 
 local function keyDump(t, cap)
     if type(t) ~= "table" then return "(" .. type(t) .. ")" end
@@ -40,11 +44,15 @@ local function keyDump(t, cap)
     return table.concat(parts, ", ")
 end
 
-local function cellText(c)
-    local t = type(c)
-    if t == "number" or t == "string" or t == "boolean" then return tostring(c) end
-    if t == "table" then return "tbl{" .. keyDump(c, 6) .. "}" end
-    return t
+local function fnName(fn)
+    local ok, info = pcall(debug.info, fn, "n")
+    local nm = (ok and info) or ""
+    local ok2, src = pcall(debug.info, fn, "s")
+    if ok2 and type(src) == "string" then
+        src = src:match("([^/\\]+)$") or src
+        return (nm ~= "" and nm or "?") .. " @" .. src
+    end
+    return nm ~= "" and nm or "?"
 end
 
 if not getgc then
@@ -52,142 +60,131 @@ if not getgc then
 else
     local okG, all = pcall(getgc, true)
     if not okG or type(all) ~= "table" then all = {} end
-    add("getgc: " .. #all .. " objek")
+    add("getgc: " .. #all .. " objek | ActionRemote: " .. tostring(ActionRemote ~= nil))
 
-    -- A) world + format sel
-    local world
+    -- aktor lokal
+    local actor
     for _, v in ipairs(all) do
-        if type(v) == "table"
-            and type(rawget(v, "fg")) == "table" and type(rawget(v, "bg")) == "table"
-            and type(rawget(v, "w")) == "number" and type(rawget(v, "h")) == "number"
-            and rawget(v, "spawn") ~= nil and type(rawget(v, "name")) == "string" then
-            world = v
+        if type(v) == "table" and rawget(v, "userId") == LocalPlayer.UserId
+            and type(rawget(v, "api")) == "table"
+            and type(rawget(v, "x")) == "number" and type(rawget(v, "vx")) == "number" then
+            actor = v
             break
         end
     end
-    if world then
-        add("WORLD ketemu: name=" .. tostring(world.name) .. " w=" .. world.w .. " h=" .. world.h)
-        for _, y in ipairs({ 0, 30, 35, 36, 45, 59 }) do
-            local row = world.fg[y]
-            if type(row) == "table" then
-                local cells = {}
-                for x = 30, 34 do table.insert(cells, cellText(row[x])) end
-                add("  fg[" .. y .. "][30..34]: " .. table.concat(cells, " | "))
-            else
-                add("  fg[" .. y .. "]: " .. type(row))
+    if actor then
+        add("AKTOR: " .. keyDump(actor, 40))
+        add("AKTOR.api: " .. keyDump(actor.api, 70))
+        for k, v in pairs(actor) do
+            if type(v) == "table" and v ~= actor.api then
+                add("AKTOR." .. tostring(k) .. ": " .. keyDump(v, 26))
             end
         end
-        local brow = world.bg[36]
-        if type(brow) == "table" then
-            local cells = {}
-            for x = 30, 34 do table.insert(cells, cellText(brow[x])) end
-            add("  bg[36][30..34]: " .. table.concat(cells, " | "))
-        end
-        add("  tileMeta: " .. keyDump(world.tileMeta, 10))
-        add("  lock: " .. keyDump(world.lock, 12))
     else
-        add("WORLD: tidak ketemu di getgc")
+        add("AKTOR: tidak ketemu")
     end
 
-    -- B) objek pemain: x, y, vx, vy numerik
-    local found = 0
-    for _, v in ipairs(all) do
-        if type(v) == "table"
-            and type(rawget(v, "x")) == "number" and type(rawget(v, "y")) == "number"
-            and type(rawget(v, "vx")) == "number" and type(rawget(v, "vy")) == "number" then
-            found = found + 1
-            if found <= 5 then
-                add("PEMAIN? " .. found .. ": " .. keyDump(v, 30))
-            end
-        end
-    end
-    add("objek x/y/vx/vy: " .. found)
-
-    -- D) instans inventory
-    local invMod
+    -- instans InputSampler
     do
-        local m = Shared and Shared:FindFirstChild("Inventory")
-        if m then local ok, r = pcall(require, m) if ok then invMod = r end end
-    end
-    if invMod then
-        for _, v in ipairs(all) do
-            if type(v) == "table" and getmetatable(v) == invMod then
-                add("INV counts: " .. keyDump(v.counts, 20))
-                add("INV order : " .. keyDump(v.order, 20))
-                local ch = rawget(v, "changed")
-                add("INV changed: typeof=" .. typeof(ch))
-                if ch ~= nil then
-                    local okC, conn = pcall(function() return ch.Connect end)
-                    add("INV changed.Connect bisa diambil: " .. tostring(okC and conn ~= nil))
+        local cls
+        local okGLM, mods = pcall(getloadedmodules)
+        if okGLM and type(mods) == "table" then
+            for _, m in ipairs(mods) do
+                if m.Name == "InputSampler" then
+                    local ok, r = pcall(require, m)
+                    if ok and type(r) == "table" then cls = r end
+                    break
                 end
-                break
             end
         end
-    end
-end
-
--- C) upvalue fungsi gerak & render
-local function dumpUps(label, fn)
-    if type(fn) ~= "function" then
-        add(label .. ": bukan function")
-        return
-    end
-    local ups
-    local okU, res = pcall(function()
-        if getupvalues then return getupvalues(fn) end
-        if debug and debug.getupvalues then return debug.getupvalues(fn) end
-        return nil
-    end)
-    if okU then ups = res end
-    if type(ups) ~= "table" then
-        add(label .. ": upvalue tidak bisa dibaca")
-        return
-    end
-    local parts = {}
-    for name, v in pairs(ups) do
-        local tv = type(v)
-        if tv == "table" then
-            local tag = ""
-            if type(rawget(v, "fg")) == "table" then tag = " <== WORLD?" end
-            if type(rawget(v, "x")) == "number" and type(rawget(v, "vx")) == "number" then tag = " <== PEMAIN?" end
-            table.insert(parts, tostring(name) .. "=tbl{" .. keyDump(v, 10) .. "}" .. tag)
+        if cls then
+            local n = 0
+            for _, v in ipairs(all) do
+                if type(v) == "table" and getmetatable(v) == cls then
+                    n = n + 1
+                    if n <= 3 then add("InputSampler#" .. n .. ": " .. keyDump(v, 30)) end
+                end
+            end
+            add("instans InputSampler: " .. n)
         else
-            table.insert(parts, tostring(name) .. "=" .. tv)
+            add("InputSampler: class tidak bisa di-require")
         end
     end
-    table.sort(parts)
-    add(label .. " upvalues (" .. #parts .. "):")
-    for _, p in ipairs(parts) do add("    " .. p) end
+
+    -- fungsi yang memegang ActionRemote / aktor sebagai upvalue
+    if getupvalues then
+        local nAR, nAct = 0, 0
+        for _, v in ipairs(all) do
+            if type(v) == "function" then
+                local skip = false
+                if isexecutorclosure then
+                    local okE, isE = pcall(isexecutorclosure, v)
+                    if okE and isE then skip = true end
+                end
+                if not skip then
+                    local okU, ups = pcall(getupvalues, v)
+                    if okU and type(ups) == "table" then
+                        local hasAR, hasAct = false, false
+                        for _, u in pairs(ups) do
+                            if ActionRemote and u == ActionRemote then hasAR = true end
+                            if actor and u == actor then hasAct = true end
+                        end
+                        if hasAR and nAR < 10 then
+                            nAR = nAR + 1
+                            add("FN ActionRemote " .. nAR .. ": " .. fnName(v))
+                            -- konstanta string yang menarik
+                            if getconstants then
+                                local okC, cs = pcall(getconstants, v)
+                                if okC and type(cs) == "table" then
+                                    local hits = {}
+                                    for _, c in ipairs(cs) do
+                                        if type(c) == "string" and #c <= 24 then
+                                            local lc = c:lower()
+                                            if lc:find("punch") or lc:find("place") or lc:find("hit")
+                                                or lc:find("tile") or lc:find("break") or lc:find("action")
+                                                or lc:find("drop") or lc:find("plant") or lc:find("harvest") then
+                                                table.insert(hits, c)
+                                            end
+                                        end
+                                    end
+                                    if #hits > 0 then add("    konstanta: " .. table.concat(hits, ", ")) end
+                                end
+                            end
+                        end
+                        if hasAct and nAct < 10 then
+                            nAct = nAct + 1
+                            add("FN aktor " .. nAct .. ": " .. fnName(v))
+                        end
+                    end
+                end
+            end
+        end
+        add("fungsi pegang ActionRemote: " .. nAR .. " | pegang aktor: " .. nAct)
+    else
+        add("getupvalues: TIDAK ADA")
+    end
 end
 
+-- modul interaksi & drop
 do
     local byName = {}
     local okGLM, mods = pcall(getloadedmodules)
     if okGLM and type(mods) == "table" then
         for _, m in ipairs(mods) do byName[m.Name] = m end
     end
-    local function modTab(name)
-        local m = Shared and Shared:FindFirstChild(name)
-        if not m and byName[name] then m = byName[name] end
-        if not m then return nil end
-        local ok, r = pcall(require, m)
-        if ok and type(r) == "table" then return r end
-        return nil
+    for _, nm in ipairs({ "WorldInteractions", "DropBox", "DropRenderer" }) do
+        local m = (Shared and Shared:FindFirstChild(nm)) or byName[nm]
+        if m then
+            local ok, r = pcall(require, m)
+            if ok and type(r) == "table" then
+                add("MOD " .. nm .. ": " .. keyDump(r, 36))
+            else
+                add("MOD " .. nm .. ": require gagal")
+            end
+        else
+            add("MOD " .. nm .. ": tidak ada")
+        end
     end
-    local pm = modTab("PlayerMotion")
-    if pm then
-        dumpUps("PlayerMotion.step", pm.step)
-        dumpUps("PlayerMotion.water", pm.water)
-    else
-        add("PlayerMotion: tidak bisa di-require")
-    end
-    local tr = modTab("TileRenderer")
-    if tr then
-        dumpUps("TileRenderer.renderWorld", tr.renderWorld)
-        add("TileRenderer.lastLocal: " .. tostring(tr.lastLocalX) .. ", " .. tostring(tr.lastLocalY))
-    end
-    local pp = modTab("PlayerPhysics")
-    if pp then add("PlayerPhysics.GAME: " .. keyDump(pp.GAME, 20)) end
 end
 
 -- ---------- keluaran ----------

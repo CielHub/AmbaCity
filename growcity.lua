@@ -1488,8 +1488,11 @@ local function findRefs()
             end
             if not Refs.Inv then
                 local ok, isInv = pcall(function()
-                    return getmetatable(v) == InventoryModule and type(rawget(v, "slots")) == "table"
-                        and rawget(v, "capacity") ~= nil
+                    -- GrowCity: instans Inventory tidak punya .slots; isinya di
+                    -- .counts (id -> jumlah) + .order (urutan id) (GC v1.0.4)
+                    return getmetatable(v) == InventoryModule and rawget(v, "capacity") ~= nil
+                        and (type(rawget(v, "slots")) == "table"
+                            or (type(rawget(v, "counts")) == "table" and type(rawget(v, "order")) == "table"))
                 end)
                 if ok and isInv then Refs.Inv = v end
             end
@@ -1568,6 +1571,35 @@ local function invCount(id)
     return ok and n or 0
 end
 
+-- Daftar slot inventori sebagai array { id =, n = }, selalu dibaca ulang dari
+-- data terkini setiap dipanggil. Growlock menyimpannya langsung di .slots;
+-- GrowCity menyimpannya sebagai .counts + .order, jadi dinormalkan di sini
+-- (GC v1.0.4). Semua pembaca slot lewat helper ini.
+local function invSlots()
+    local inv = Refs.Inv
+    if not inv then return {} end
+    if type(inv.slots) == "table" then return inv.slots end
+    local out, seen = {}, {}
+    if type(inv.counts) == "table" then
+        if type(inv.order) == "table" then
+            for _, id in ipairs(inv.order) do
+                local n = inv.counts[id]
+                if type(n) == "number" and n > 0 and not seen[id] then
+                    seen[id] = true
+                    out[#out + 1] = { id = id, n = n }
+                end
+            end
+        end
+        for id, n in pairs(inv.counts) do
+            if type(n) == "number" and n > 0 and not seen[id] then
+                seen[id] = true
+                out[#out + 1] = { id = id, n = n }
+            end
+        end
+    end
+    return out
+end
+
 local function isPlaceable(id)
     local it = ItemDB[id]
     if not it then return false end
@@ -1581,7 +1613,7 @@ end
 local function placeableIds()
     local ids = {}
     if Refs.Inv then
-        for _, slot in ipairs(Refs.Inv.slots) do
+        for _, slot in ipairs(invSlots()) do
             if slot.id and (slot.n or 0) > 0 and isPlaceable(slot.id) then
                 ids[#ids + 1] = slot.id
             end
@@ -1611,7 +1643,7 @@ local lastBlockSig = nil
 local function seedIds()
     local ids = {}
     if Refs.Inv then
-        for _, slot in ipairs(Refs.Inv.slots) do
+        for _, slot in ipairs(invSlots()) do
             local it = slot.id and ItemDB[slot.id]
             if it and it.kind == "seed" and (slot.n or 0) > 0 then
                 ids[#ids + 1] = slot.id
@@ -1716,11 +1748,28 @@ end
 local invConn
 local function watchInventory()
     if invConn then pcall(function() invConn:Disconnect() end) end
-    if Refs.Inv and typeof(Refs.Inv.changed) == "Instance" then
-        invConn = Refs.Inv.changed.Event:Connect(function()
+    invConn = nil
+    if not Refs.Inv then return end
+    local ch = Refs.Inv.changed
+    if typeof(ch) == "Instance" then
+        invConn = ch.Event:Connect(function()
             if alive() then refreshInvDropdown(false) end
         end)
         table.insert(Connections, invConn)
+    elseif ch ~= nil then
+        -- GrowCity: 'changed' adalah sinyal kustom (userdata) dengan metode
+        -- Connect langsung, bukan BindableEvent (GC v1.0.4). Kalau ternyata
+        -- tidak bisa di-Connect, pcall menelan errornya dan watcher nonaktif
+        -- seperti sebelumnya.
+        local ok, conn = pcall(function()
+            return ch:Connect(function()
+                if alive() then refreshInvDropdown(false) end
+            end)
+        end)
+        if ok and conn then
+            invConn = conn
+            table.insert(Connections, conn)
+        end
     end
 end
 
@@ -2030,7 +2079,9 @@ function Anim.quickRefs()
                 if tu == "table" then
                     if not Refs.Inv then
                         local ok, isInv = pcall(function()
-                            return getmetatable(u) == InventoryModule and type(rawget(u, "slots")) == "table"
+                            return getmetatable(u) == InventoryModule
+                                and (type(rawget(u, "slots")) == "table"
+                                    or (type(rawget(u, "counts")) == "table" and type(rawget(u, "order")) == "table"))
                         end)
                         if ok and isInv then Refs.Inv = u end
                     end
@@ -6571,7 +6622,7 @@ function Vend.labels(machines)
     end
     -- isi tas: baca slot inventori (sama seperti dropdown block / seed)
     if Refs.Inv then
-        local okS, slots = pcall(function() return Refs.Inv.slots end)
+        local okS, slots = pcall(invSlots)
         if okS and type(slots) == "table" then
             for _, slot in pairs(slots) do
                 local id = type(slot) == "table" and tonumber(slot.id) or nil
@@ -8715,7 +8766,7 @@ BootMark("F: mau bikin window")
 local Window = I18N.wrap(WindUI:CreateWindow({
     Title = "GrowCity",
     Icon = "sprout",
-    Author = "GC v1.0.3 | Tester",
+    Author = "GC v1.0.4 | Tester",
     Folder = "KzoyzCity",
     Size = UDim2.fromOffset(640, 380),
     Theme = "Dark",
@@ -10573,7 +10624,7 @@ do (function()
     function Bag.labels()
         local out, seen = {}, {}
         if Refs.Inv then
-            for _, slot in ipairs(Refs.Inv.slots) do
+            for _, slot in ipairs(invSlots()) do
                 local id = slot.id
                 if id and not seen[id] and (slot.n or 0) > 0 and trashable(id) then
                     seen[id] = true

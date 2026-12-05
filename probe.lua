@@ -1,22 +1,20 @@
--- GrowCity Probe v12 -- mata rantai terakhir input gerak:
--- 1) Bedah ControlModule (Roblox PlayerModule): field data, inputMoveVector,
---    dan fungsi moveFunction (nama + upvalue + konstanta) — GrowCity
---    menanam writeInputToCS di sana
--- 2) Sisa kunci state klien GameClient (yang berbau move/motion/actor/vector)
---    + nilai worldMoveVector bila ada
--- 3) TES GERAK LIVE 2 fase: tulis ControlModule.inputMoveVector, lalu
---    state.worldMoveVector (tipe menyesuaikan), ukur dx tiap fase
+-- GrowCity Probe v13 -- buru writeInputToCS & tes gerak terakhir:
+-- 1) Fungsi bernama writeInputToCS + fungsi yang menyebutnya sebagai
+--    konstanta; bedah upvalue + konstantanya (ke mana dia menulis?)
+-- 2) simulateMotion & spaceJumps dari state klien: upvalue + konstanta
+-- 3) TES GERAK LIVE: (A) tulis langsung tabel state input yang jadi
+--    upvalue writeInputToCS (kalau ketemu), (B) VirtualInputManager
+--    tahan tombol D 3 detik. Ukur dx tiap fase, semua dinolkan lagi.
 -- Berdiri di tempat lapang & aman. Hasil: panel + otomatis tersalin.
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local LocalPlayer = Players.LocalPlayer
 local PlayerGui = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
-local StarterPlayer = game:GetService("StarterPlayer")
 
 local lines = {}
 local function add(s) table.insert(lines, tostring(s)) end
-add("== GROWCITY PROBE v12 ==")
+add("== GROWCITY PROBE v13 ==")
 
 local function keyDump(t, cap)
     if type(t) ~= "table" then return "(" .. type(t) .. ")" end
@@ -48,101 +46,106 @@ local function fnName(fn)
     return (ok and info ~= "" and info) or "?"
 end
 
-local function vecStr(v)
-    if v == nil then return "nil" end
-    local t = typeof(v)
-    if t == "vector" or t == "Vector3" then
-        return t .. "(" .. tostring(v.X) .. "," .. tostring(v.Y) .. "," .. tostring(v.Z) .. ")"
-    end
-    return t
-end
-
--- ControlModule
-local CM
-do
-    local pm = StarterPlayer:FindFirstChild("PlayerModule")
-    if pm then
-        local cmMod = pm:FindFirstChild("ControlModule")
-        if cmMod then
-            local ok, r = pcall(require, cmMod)
-            if ok and type(r) == "table" then CM = r end
+local function dumpFn(label, fn, constCap)
+    add("FN " .. label .. ":")
+    if getupvalues then
+        local okU, ups = pcall(getupvalues, fn)
+        if okU and type(ups) == "table" then
+            local parts = {}
+            for name, u in pairs(ups) do
+                local tu = type(u)
+                if tu == "table" then
+                    local tag = ""
+                    if type(rawget(u, "fg")) == "table" then tag = " <WORLD>" end
+                    if rawget(u, "userId") == LocalPlayer.UserId then tag = " <AKTOR>" end
+                    if rawget(u, "worldMoveVector") ~= nil then tag = " <INPUTSTATE>" end
+                    if rawget(u, "pressed") ~= nil then tag = " <MOTION>" end
+                    table.insert(parts, tostring(name) .. "=tbl{" .. keyDump(u, 12) .. "}" .. tag)
+                elseif tu == "function" then
+                    table.insert(parts, tostring(name) .. "=fn(" .. fnName(u) .. ")")
+                elseif tu == "Instance" then
+                    table.insert(parts, tostring(name) .. "=Inst(" .. u.Name .. ")")
+                else
+                    table.insert(parts, tostring(name) .. "=" .. tu)
+                end
+            end
+            table.sort(parts)
+            for _, p in ipairs(parts) do add("    up " .. p) end
         end
     end
-    if not CM then
-        local okGLM, mods = pcall(getloadedmodules)
-        if okGLM and type(mods) == "table" then
-            for _, m in ipairs(mods) do
-                if m.Name == "ControlModule" and m:IsDescendantOf(StarterPlayer) then
-                    local ok, r = pcall(require, m)
-                    if ok and type(r) == "table" then CM = r break end
+    if getconstants then
+        local okC, cs = pcall(getconstants, fn)
+        if okC and type(cs) == "table" then
+            local strs = {}
+            for _, c in ipairs(cs) do
+                if type(c) == "string" and #c <= 36 then table.insert(strs, c) end
+            end
+            if #strs > 0 then
+                if #strs > (constCap or 40) then
+                    local cut = {}
+                    for i = 1, (constCap or 40) do cut[i] = strs[i] end
+                    add("    konstanta(" .. #strs .. "): " .. table.concat(cut, " | ") .. " | ...")
+                else
+                    add("    konstanta: " .. table.concat(strs, " | "))
                 end
             end
         end
     end
 end
 
-if CM then
-    add("ControlModule: " .. keyDump(CM, 24))
-    add("CM.inputMoveVector = " .. vecStr(CM.inputMoveVector))
-    if type(CM.data) == "table" then
-        add("CM.data: " .. keyDump(CM.data, 20))
-    end
-    if type(CM.moveFunction) == "function" then
-        add("CM.moveFunction nama: " .. fnName(CM.moveFunction))
-        if getupvalues then
-            local okU, ups = pcall(getupvalues, CM.moveFunction)
-            if okU and type(ups) == "table" then
-                for name, u in pairs(ups) do
-                    local tu = type(u)
-                    if tu == "table" then
-                        local tag = ""
-                        if rawget(u, "worldMoveVector") ~= nil then tag = " <CS?>" end
-                        add("    up " .. tostring(name) .. "=tbl{" .. keyDump(u, 10) .. "}" .. tag)
-                    elseif tu == "function" then
-                        add("    up " .. tostring(name) .. "=fn(" .. fnName(u) .. ")")
-                    else
-                        add("    up " .. tostring(name) .. "=" .. tu)
-                    end
-                end
-            end
-        end
-        if getconstants then
-            local okC, cs = pcall(getconstants, CM.moveFunction)
-            if okC and type(cs) == "table" then
-                local strs = {}
-                for _, c in ipairs(cs) do
-                    if type(c) == "string" and #c <= 36 then table.insert(strs, c) end
-                end
-                if #strs > 0 then add("    konstanta: " .. table.concat(strs, " | ")) end
-            end
-        end
-    else
-        add("CM.moveFunction: bukan fungsi (" .. type(CM.moveFunction) .. ")")
-    end
-else
-    add("ControlModule: tidak bisa di-require")
-end
-
--- aktor + state klien
-local actor, clientState
+local actor, writeFn, inputState, clientState
 if getgc then
     local okG, all = pcall(getgc, true)
     if okG and type(all) == "table" then
-        local tryUseFn
+        add("getgc: " .. #all .. " objek")
+        local refs, tryUseFn = {}, nil
         for _, v in ipairs(all) do
             if type(v) == "table" and rawget(v, "userId") == LocalPlayer.UserId
                 and type(rawget(v, "api")) == "table" and type(rawget(v, "x")) == "number" then
                 actor = v
             end
-            if type(v) == "function" and not tryUseFn then
+            if type(v) == "function" then
                 local skip = false
                 if isexecutorclosure then
                     local okE, isE = pcall(isexecutorclosure, v)
                     if okE and isE then skip = true end
                 end
-                if not skip and fnName(v) == "tryUse" then tryUseFn = v end
+                if not skip then
+                    local nm = fnName(v)
+                    if nm == "writeInputToCS" and not writeFn then writeFn = v end
+                    if nm == "tryUse" and not tryUseFn then tryUseFn = v end
+                    if getconstants and #refs < 6 then
+                        local okC, cs = pcall(getconstants, v)
+                        if okC and type(cs) == "table" then
+                            for _, c in ipairs(cs) do
+                                if c == "writeInputToCS" then
+                                    table.insert(refs, nm)
+                                    break
+                                end
+                            end
+                        end
+                    end
+                end
             end
         end
+        add("fungsi penyebut writeInputToCS: " .. (#refs > 0 and table.concat(refs, ", ") or "(tidak ada)"))
+        if writeFn then
+            dumpFn("writeInputToCS", writeFn, 40)
+            if getupvalues then
+                local okU, ups = pcall(getupvalues, writeFn)
+                if okU and type(ups) == "table" then
+                    for _, u in pairs(ups) do
+                        if type(u) == "table" and rawget(u, "worldMoveVector") ~= nil then
+                            inputState = u
+                            add("inputState ketemu: " .. keyDump(u, 16))
+                        end
+                    end
+                end
+            end
+        else
+            add("writeInputToCS: tidak ketemu by name")
+        end
+        -- state klien -> simulateMotion & spaceJumps
         if tryUseFn and getupvalues then
             local okU, ups = pcall(getupvalues, tryUseFn)
             if okU and type(ups) == "table" then
@@ -153,27 +156,15 @@ if getgc then
                 end
             end
         end
-    end
-end
-
-if clientState then
-    local rel = {}
-    for k, v in pairs(clientState) do
-        local lk = tostring(k):lower()
-        if lk:find("move") or lk:find("motion") or lk:find("vector") or lk:find("actor")
-            or lk:find("char") or lk:find("jump") or lk:find("input") then
-            if type(v) == "table" then
-                table.insert(rel, tostring(k) .. "=tbl{" .. keyDump(v, 8) .. "}")
-            else
-                table.insert(rel, tostring(k) .. "=" .. tostring(v))
+        if clientState then
+            if type(clientState.simulateMotion) == "function" then
+                dumpFn("state.simulateMotion", clientState.simulateMotion, 40)
+            end
+            if type(clientState.spaceJumps) == "function" then
+                dumpFn("state.spaceJumps", clientState.spaceJumps, 30)
             end
         end
     end
-    table.sort(rel)
-    add("state klien, field relevan: " .. (#rel > 0 and table.concat(rel, " ; ") or "(tidak ada)"))
-    add("state.worldMoveVector = " .. vecStr(rawget(clientState, "worldMoveVector")))
-else
-    add("state klien: tidak ketemu")
 end
 
 -- TES GERAK LIVE
@@ -186,53 +177,50 @@ local function flush()
 end
 
 if actor then
-    add("TES mulai — lepas kontrol +-7 detik...")
+    add("TES mulai — lepas kontrol...")
     flush()
-    -- Fase 1: ControlModule.inputMoveVector
-    if CM then
+    -- Fase A: tulis inputState langsung
+    if inputState then
         local x0 = actor.x
-        local okT = pcall(function()
-            local t0 = os.clock()
-            while os.clock() - t0 < 3 do
-                CM.inputMoveVector = Vector3.new(1, 0, 0)
-                RunService.Heartbeat:Wait()
-            end
-            CM.inputMoveVector = Vector3.new(0, 0, 0)
-        end)
-        add("Fase 1 (CM.inputMoveVector): ok=" .. tostring(okT)
-            .. " dx=" .. string.format("%.2f", actor.x - x0))
-        task.wait(0.6)
-    end
-    -- Fase 2: state.worldMoveVector
-    if clientState and rawget(clientState, "worldMoveVector") ~= nil then
-        local x1 = actor.x
-        local cur = clientState.worldMoveVector
+        local cur = inputState.worldMoveVector
         local tv = typeof(cur)
         local okT = pcall(function()
             local t0 = os.clock()
             while os.clock() - t0 < 3 do
                 if tv == "vector" then
-                    clientState.worldMoveVector = vector.create(1, 0, 0)
+                    inputState.worldMoveVector = vector.create(1, 0, 0)
                 elseif tv == "Vector3" then
-                    clientState.worldMoveVector = Vector3.new(1, 0, 0)
+                    inputState.worldMoveVector = Vector3.new(1, 0, 0)
                 elseif type(cur) == "table" then
                     cur.x = 1
                 end
                 RunService.Heartbeat:Wait()
             end
             if tv == "vector" then
-                clientState.worldMoveVector = vector.create(0, 0, 0)
+                inputState.worldMoveVector = vector.create(0, 0, 0)
             elseif tv == "Vector3" then
-                clientState.worldMoveVector = Vector3.new(0, 0, 0)
+                inputState.worldMoveVector = Vector3.new(0, 0, 0)
             elseif type(cur) == "table" then
                 cur.x = 0
             end
         end)
-        add("Fase 2 (state.worldMoveVector " .. tv .. "): ok=" .. tostring(okT)
-            .. " dx=" .. string.format("%.2f", actor.x - x1))
+        add("Fase A (inputState " .. tv .. "): ok=" .. tostring(okT)
+            .. " dx=" .. string.format("%.2f", actor.x - x0))
+        task.wait(0.6)
     else
-        add("Fase 2: state.worldMoveVector tidak ada, lewati")
+        add("Fase A: inputState tidak ketemu, lewati")
     end
+    -- Fase B: VirtualInputManager tahan D
+    local x1 = actor.x
+    local okV, errV = pcall(function()
+        local VIM = game:GetService("VirtualInputManager")
+        VIM:SendKeyEvent(true, Enum.KeyCode.D, false, game)
+        task.wait(3)
+        VIM:SendKeyEvent(false, Enum.KeyCode.D, false, game)
+    end)
+    add("Fase B (VirtualInputManager D): ok=" .. tostring(okV)
+        .. (okV and "" or (" err=" .. tostring(errV):sub(1, 60)))
+        .. " dx=" .. string.format("%.2f", actor.x - x1))
     add("TES selesai. x akhir=" .. string.format("%.2f", actor.x))
 else
     add("TES batal: aktor tidak ketemu")

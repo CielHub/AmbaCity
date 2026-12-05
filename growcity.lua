@@ -41,6 +41,8 @@ local function BootMark(stage)
     end)
 end
 
+BootMark("0: script mulai")
+
 do
     local getId = getthreadidentity or get_thread_identity or getidentity or (syn and syn.get_thread_identity)
     if type(getId) == "function" then pcall(function() Session.Ident = getId() end) end
@@ -61,9 +63,11 @@ local RunService = game:GetService("RunService")
 local VirtualUser = game:GetService("VirtualUser")
 local UserInputService = game:GetService("UserInputService")
 local LocalPlayer = Players.LocalPlayer
+BootMark("0b: tunggu PlayerGui")
 local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
-
+BootMark("0c: tunggu Shared")
 local Shared = ReplicatedStorage:WaitForChild("Shared")
+BootMark("0d: Shared OK, require modul")
 -- GrowCity: folder remote bernama "Remotes" (di Growlock "WorldRemotes"), dan
 -- WaitForChild tanpa batas di sini membuat script menggantung sebelum window
 -- sempat muncul (perbaikan GC v1.0.1). Kalau dua-duanya tidak ada, pakai Folder
@@ -74,8 +78,18 @@ local WorldRemotes = ReplicatedStorage:FindFirstChild("WorldRemotes")
 -- Remote lama (versi game sebelum ByteNet). Hanya dipakai kalau fungsi baru tidak ada.
 local SetTileRemote = WorldRemotes:FindFirstChild("SetTile")
 
-local ItemDB = require(Shared.ItemDB)
-local InventoryModule = require(Shared.Inventory)
+-- GC v1.0.9: require dibungkus pcall — kalau modul game error pas load
+-- pertama (mis. habis relog), errornya tampil di label boot, bukan mati diam.
+local okItemDB, ItemDB = pcall(require, Shared:FindFirstChild("ItemDB"))
+if not okItemDB then
+    BootMark("A GAGAL ItemDB: " .. tostring(ItemDB):sub(1, 80))
+    error(ItemDB)
+end
+local okInvMod, InventoryModule = pcall(require, Shared:FindFirstChild("Inventory"))
+if not okInvMod then
+    BootMark("A GAGAL Inventory: " .. tostring(InventoryModule):sub(1, 80))
+    error(InventoryModule)
+end
 -- GrowCity TIDAK punya Shared.Net: dot-index "Shared.Net" melempar error
 -- SEBELUM pcall sempat jalan (argumen dievaluasi lebih dulu), jadi script
 -- mati tepat di baris ini sebelum label boot pertama (GC v1.0.3).
@@ -84,6 +98,7 @@ local InventoryModule = require(Shared.Inventory)
 local NetOk, Net = pcall(require, Shared:FindFirstChild("Net"))
 BootMark("A: ItemDB + Inventory ke-require")
 
+BootMark("A2: tunggu GameGui")
 local GameGui = PlayerGui:WaitForChild("GameGui")
 local ParticlesOk, ParticlesModule = pcall(function() return require(GameGui:FindFirstChild("Particles")) end)
 -- v5.9.1: cari WorldMenu dari mana pun (game v497 memindahkan kode klien keluar dari GameGui)
@@ -8896,7 +8911,7 @@ BootMark("F: mau bikin window")
 local Window = I18N.wrap(WindUI:CreateWindow({
     Title = "GrowCity",
     Icon = "sprout",
-    Author = "GC v1.0.8 | Tester",
+    Author = "GC v1.0.9 | Tester",
     Folder = "KzoyzCity",
     Size = UDim2.fromOffset(640, 380),
     Theme = "Dark",

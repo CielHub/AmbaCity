@@ -1,8 +1,8 @@
--- GrowCity Probe v7 -- bedah GameClient & kawan-kawan:
--- A) kunci modul GameClient
--- B) upvalue + konstanta fungsi tryUse / sendHarvest / pengirim TakeDrop
--- C) isi controlData milik instans InputSampler
--- D) instans DropRenderer (daftar drop hidup) & TreeRenderer (data pohon)
+-- GrowCity Probe v8 -- putaran rekognisi terakhir untuk lapisan aksi:
+-- 1) konstanta + upvalue tryBreak / tryPlant / tryPlace (dari upvalue tryUse
+--    atau scan nama fungsi)
+-- 2) konstanta + upvalue InputSampler.Update (nulis worldMoveVector?)
+-- 3) fungsi game yang memegang controlData sebagai upvalue (loop utama?)
 -- Jalanin SAAT di dalam world. Hasil: panel + otomatis disalin ke clipboard.
 
 local Players = game:GetService("Players")
@@ -13,7 +13,7 @@ local Shared = ReplicatedStorage:FindFirstChild("Shared")
 
 local lines = {}
 local function add(s) table.insert(lines, tostring(s)) end
-add("== GROWCITY PROBE v7 ==")
+add("== GROWCITY PROBE v8 ==")
 
 local function keyDump(t, cap)
     if type(t) ~= "table" then return "(" .. type(t) .. ")" end
@@ -22,7 +22,7 @@ local function keyDump(t, cap)
     table.sort(ks, function(a, b) return tostring(a) < tostring(b) end)
     local parts = {}
     for i, k in ipairs(ks) do
-        if i > (cap or 30) then table.insert(parts, "...") break end
+        if i > (cap or 24) then table.insert(parts, "...") break end
         local v = rawget(t, k)
         local tv = type(v)
         if tv == "table" then
@@ -31,7 +31,7 @@ local function keyDump(t, cap)
             table.insert(parts, tostring(k) .. "=tbl(" .. n .. ")")
         elseif tv == "number" or tv == "string" or tv == "boolean" then
             local s = tostring(v)
-            if #s > 16 then s = s:sub(1, 16) .. "~" end
+            if #s > 14 then s = s:sub(1, 14) .. "~" end
             table.insert(parts, tostring(k) .. "=" .. s)
         else
             table.insert(parts, tostring(k) .. "=" .. tv)
@@ -45,8 +45,8 @@ local function fnName(fn)
     return (ok and info ~= "" and info) or "?"
 end
 
-local function dumpFn(label, fn)
-    add(label .. ":")
+local function dumpFn(label, fn, constCap)
+    add("FN " .. label .. ":")
     if getupvalues then
         local okU, ups = pcall(getupvalues, fn)
         if okU and type(ups) == "table" then
@@ -57,7 +57,8 @@ local function dumpFn(label, fn)
                     local tag = ""
                     if type(rawget(u, "fg")) == "table" then tag = " <WORLD>" end
                     if rawget(u, "userId") == LocalPlayer.UserId then tag = " <AKTOR>" end
-                    table.insert(parts, tostring(name) .. "=tbl{" .. keyDump(u, 12) .. "}" .. tag)
+                    if rawget(u, "worldMoveVector") ~= nil then tag = " <CONTROL>" end
+                    table.insert(parts, tostring(name) .. "=tbl{" .. keyDump(u, 10) .. "}" .. tag)
                 elseif tu == "function" then
                     table.insert(parts, tostring(name) .. "=fn(" .. fnName(u) .. ")")
                 elseif tu == "Instance" then
@@ -77,37 +78,19 @@ local function dumpFn(label, fn)
         if okC and type(cs) == "table" then
             local strs = {}
             for _, c in ipairs(cs) do
-                if type(c) == "string" and #c <= 40 then table.insert(strs, c) end
+                if type(c) == "string" and #c <= 48 then table.insert(strs, c) end
             end
-            if #strs > 0 then add("    konstanta: " .. table.concat(strs, " | ")) end
+            if #strs > 0 then
+                if #strs > (constCap or 45) then
+                    local cut = {}
+                    for i = 1, (constCap or 45) do cut[i] = strs[i] end
+                    add("    konstanta(" .. #strs .. "): " .. table.concat(cut, " | ") .. " | ...")
+                else
+                    add("    konstanta: " .. table.concat(strs, " | "))
+                end
+            end
         end
     end
-end
-
--- modul by name dari loaded modules
-local byName = {}
-do
-    local okGLM, mods = pcall(getloadedmodules)
-    if okGLM and type(mods) == "table" then
-        for _, m in ipairs(mods) do
-            if not byName[m.Name] then byName[m.Name] = m end
-        end
-    end
-end
-local function modTab(name)
-    local m = (Shared and Shared:FindFirstChild(name)) or byName[name]
-    if not m then return nil end
-    local ok, r = pcall(require, m)
-    if ok and type(r) == "table" then return r end
-    return nil
-end
-
--- A) GameClient
-local gc = modTab("GameClient")
-if gc then
-    add("GameClient: " .. keyDump(gc, 60))
-else
-    add("GameClient: tidak bisa di-require (mungkin bukan modul table)")
 end
 
 if not getgc then
@@ -117,8 +100,33 @@ else
     if not okG or type(all) ~= "table" then all = {} end
     add("getgc: " .. #all .. " objek")
 
-    -- B) fungsi target di GameClient
-    local done = {}
+    -- controlData referensi (dari instans InputSampler)
+    local controlData
+    do
+        local cls
+        local okGLM, mods = pcall(getloadedmodules)
+        if okGLM and type(mods) == "table" then
+            for _, m in ipairs(mods) do
+                if m.Name == "InputSampler" then
+                    local ok, r = pcall(require, m)
+                    if ok and type(r) == "table" then cls = r end
+                    break
+                end
+            end
+        end
+        if cls then
+            dumpFn("InputSampler.Update (class)", cls.Update, 30)
+            for _, v in ipairs(all) do
+                if type(v) == "table" and getmetatable(v) == cls then
+                    controlData = v.controlData
+                    break
+                end
+            end
+        end
+    end
+
+    local want = { tryBreak = true, tryPlant = true, tryPlace = true }
+    local doneN, doneCD = {}, 0
     for _, v in ipairs(all) do
         if type(v) == "function" then
             local skip = false
@@ -128,16 +136,17 @@ else
             end
             if not skip then
                 local nm = fnName(v)
-                if (nm == "tryUse" or nm == "sendHarvest") and not done[nm] then
-                    done[nm] = true
-                    dumpFn("FN " .. nm, v)
-                elseif not done.TakeDrop and getconstants then
-                    local okC, cs = pcall(getconstants, v)
-                    if okC and type(cs) == "table" then
-                        for _, c in ipairs(cs) do
-                            if c == "TakeDrop" then
-                                done.TakeDrop = true
-                                dumpFn("FN pengirim-TakeDrop", v)
+                if want[nm] and not doneN[nm] then
+                    doneN[nm] = true
+                    dumpFn(nm, v, 45)
+                end
+                if controlData and doneCD < 4 and getupvalues then
+                    local okU, ups = pcall(getupvalues, v)
+                    if okU and type(ups) == "table" then
+                        for _, u in pairs(ups) do
+                            if u == controlData then
+                                doneCD = doneCD + 1
+                                dumpFn("pemegang-controlData: " .. nm, v, 30)
                                 break
                             end
                         end
@@ -145,60 +154,10 @@ else
                 end
             end
         end
-        if done.tryUse and done.sendHarvest and done.TakeDrop then break end
+        if doneN.tryBreak and doneN.tryPlant and doneN.tryPlace and doneCD >= 1 then break end
     end
-
-    -- C) InputSampler instance -> controlData
-    local isCls = modTab("InputSampler")
-    if isCls then
-        for _, v in ipairs(all) do
-            if type(v) == "table" and getmetatable(v) == isCls then
-                add("InputSampler.controlData: " .. keyDump(v.controlData, 20))
-                break
-            end
-        end
-    end
-
-    -- D) instans DropRenderer & TreeRenderer
-    for _, nm in ipairs({ "DropRenderer", "TreeRenderer" }) do
-        local cls = modTab(nm)
-        if cls then
-            local found = 0
-            for _, v in ipairs(all) do
-                if type(v) == "table" and getmetatable(v) == cls then
-                    found = found + 1
-                    if found == 1 then
-                        add(nm .. " instans: " .. keyDump(v, 30))
-                        -- cari field table terbesar (kandidat daftar item/pohon)
-                        local bestK, bestN = nil, 0
-                        for k, val in pairs(v) do
-                            if type(val) == "table" then
-                                local n = 0
-                                for _ in pairs(val) do n = n + 1 end
-                                if n > bestN then bestK, bestN = k, n end
-                            end
-                        end
-                        if bestK then
-                            local lst = v[bestK]
-                            add("  field terbesar " .. tostring(bestK) .. " (" .. bestN .. "):")
-                            local shown = 0
-                            for kk, vv in pairs(lst) do
-                                shown = shown + 1
-                                if shown > 3 then break end
-                                if type(vv) == "table" then
-                                    add("    [" .. tostring(kk) .. "] tbl{" .. keyDump(vv, 14) .. "}")
-                                else
-                                    add("    [" .. tostring(kk) .. "] " .. type(vv) .. " " .. tostring(vv))
-                                end
-                            end
-                        end
-                    end
-                end
-            end
-            add("instans " .. nm .. ": " .. found)
-        else
-            add(nm .. ": class tidak bisa di-require")
-        end
+    for nm in pairs(want) do
+        if not doneN[nm] then add("FN " .. nm .. ": TIDAK KETEMU by name") end
     end
 end
 

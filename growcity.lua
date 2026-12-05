@@ -1496,28 +1496,48 @@ function Gc.SetTile(layer, x, y, id)
     if id == 0 then return true end -- GC: tile dikosongkan lewat pukulan (tryBreak), bukan tryPlace
     local it = ItemDB[id]
     local isSeed = it and it.kind == "seed"
-    -- Seleksi GrowCity (GC v1.0.12, probe v21): item aktif dibaca game dari
-    -- backpack.index (indeks cell quickbar). onItemSelected cuma callback UI
-    -- dan terbukti tidak menyetel apa pun (probe v18/v20).
+    -- Seleksi GrowCity (GC v1.0.13, probe v22): satu-satunya cara yang
+    -- terbukti menyetel item aktif game = TAP BENERAN pada tombol cell
+    -- itemnya. Menulis backpack.index/cur/target langsung TIDAK bekerja
+    -- (probe v22 percobaan 0-2 gagal; percobaan 3 tap berhasil).
     local bp = Gc.Backpack
-    local selOk = false
-    if bp and type(rawget(bp, "cells")) == "table" then
-        local cells = rawget(bp, "cells")
-        for ci, c in pairs(cells) do
-            if type(c) == "table" and rawget(c, "id") == id then
-                pcall(function() bp.index = ci end)
-                selOk = rawget(bp, "index") == ci
-                break
+    local selOk = bp and (rawget(bp, "cur") == id or rawget(bp, "target") == id)
+    if not selOk and bp and type(rawget(bp, "cells")) == "table" then
+        local btn
+        for _, c in pairs(rawget(bp, "cells")) do
+            if type(c) == "table" and rawget(c, "id") == id then btn = rawget(c, "button") break end
+        end
+        if btn then
+            local fired = false
+            if getconnections then
+                for _, sig in ipairs({ "Activated", "MouseButton1Click" }) do
+                    local okS, conns = pcall(getconnections, btn[sig])
+                    if okS and type(conns) == "table" then
+                        for _, cn in ipairs(conns) do
+                            if cn and cn.Fire then pcall(function() cn:Fire() end) fired = true end
+                        end
+                    end
+                end
             end
+            if not fired then
+                pcall(function()
+                    local vim = game:GetService("VirtualInputManager")
+                    local pos, size = btn.AbsolutePosition, btn.AbsoluteSize
+                    local cx, cy = pos.X + size.X / 2, pos.Y + size.Y / 2
+                    vim:SendMouseButtonEvent(cx, cy, 0, true, game, 0)
+                    task.wait(0.08)
+                    vim:SendMouseButtonEvent(cx, cy, 0, false, game, 0)
+                end)
+            end
+            task.wait(0.15)
+            selOk = rawget(bp, "cur") == id or rawget(bp, "target") == id
         end
     end
-    if not selOk then
-        local sel = bp and rawget(bp, "onItemSelected")
-        if type(sel) == "function" then pcall(sel, id) end
+    if not selOk and isSeed then
         -- Seed WAJIB terverifikasi terpilih dulu; gagal = batalkan lewat
         -- error supaya sendSetTile gagal dan seed tidak terpotong buat
         -- tanam yang tidak terjadi (bug seed hilang v1.0.11).
-        if isSeed then error("GC: seed " .. tostring(id) .. " tidak ada di quickbar") end
+        error("GC: seed " .. tostring(id) .. " gagal dipilih di quickbar")
     end
     local fn = isSeed and Gc.Plant or Gc.Place
     if not fn then error("fungsi place GrowCity tidak ketemu") end
@@ -9070,7 +9090,7 @@ BootMark("F: mau bikin window")
 local Window = I18N.wrap(WindUI:CreateWindow({
     Title = "GrowCity",
     Icon = "sprout",
-    Author = "GC v1.0.12 | Tester",
+    Author = "GC v1.0.13 | Tester",
     Folder = "KzoyzCity",
     Size = UDim2.fromOffset(640, 380),
     Theme = "Dark",

@@ -1,10 +1,9 @@
--- GROWCITY PROBE v17: bedah data pohon (TreeRenderer) + pemain (playersInWorld).
--- Jalanin di world yang ADA pohonnya. Panel + print + setclipboard.
--- v17: tes instans dilonggarkan + jalur cadangan upvalue tryUse (jalur yang
--- terbukti di probe v7) kalau scan getgc langsung meleset.
+-- GROWCITY PROBE v18: bedah SELEKSI item (buat perbaiki tanam yang seed-nya hilang).
+-- Jalanin di world farm, tas harus berisi Cave Background Seed.
+-- Panel + print + setclipboard.
 local out = {}
 local function add(s) out[#out + 1] = tostring(s) end
-add("== GROWCITY PROBE v17 ==")
+add("== GROWCITY PROBE v18 ==")
 
 local Players = game:GetService("Players")
 local LP = Players.LocalPlayer
@@ -33,190 +32,148 @@ local function show()
     print(txt)
     if setclipboard then pcall(setclipboard, txt) end
 end
-
-local function dumpEntry(e, prefix)
-    if type(e) ~= "table" then
-        add(prefix .. "= " .. type(e) .. " " .. tostring(e))
-        return
-    end
+local function shallow(e, prefix)
+    if type(e) ~= "table" then add(prefix .. "= " .. type(e) .. " " .. tostring(e)) return end
     local ks = {}
     for k, v in pairs(e) do
-        local val
-        if type(v) == "table" then
-            local sub = {}
-            for k2 in pairs(v) do sub[#sub + 1] = tostring(k2) if #sub >= 8 then break end end
-            val = "tbl{" .. table.concat(sub, ",") .. "}"
-        elseif type(v) == "function" then
-            val = "fn"
-        else
-            val = tostring(v)
-        end
-        ks[#ks + 1] = tostring(k) .. "=" .. val
-        if #ks >= 22 then break end
+        ks[#ks + 1] = tostring(k) .. "=" .. (type(v) == "table" and "tbl" or type(v) == "function" and "fn" or tostring(v))
+        if #ks >= 18 then break end
     end
     add(prefix .. ": " .. table.concat(ks, ", "))
 end
 
-add("serverTime=" .. tostring(workspace:GetServerTimeNow()) .. " os.time=" .. tostring(os.time()))
+-- 1) ItemDB: cari Cave
+local Shared = game:GetService("ReplicatedStorage"):FindFirstChild("Shared")
+local ItemDB
+if Shared then
+    local ok, m = pcall(require, Shared:FindFirstChild("ItemDB"))
+    if ok then ItemDB = m end
+end
+local caveId, caveKind
+if ItemDB then
+    for id, it in pairs(ItemDB) do
+        if type(it) == "table" and type(it.name) == "string" and it.name:lower():find("cave", 1, true) then
+            shallow(it, "ItemDB[" .. tostring(id) .. "]")
+            if it.name:lower():find("seed", 1, true) and not caveId then
+                caveId, caveKind = id, it.kind
+            end
+        end
+    end
+end
+add("Cave seed: id=" .. tostring(caveId) .. " kind=" .. tostring(caveKind))
 
--- kumpulkan objek
+-- 2) panen tryUse -> tryPlant/tryPlace/backpack
 local all = {}
 if getgc then
     local ok, res = pcall(getgc, true)
     if ok and type(res) == "table" then all = res end
 end
-add("getgc: " .. #all .. " objek")
-
--- 1) instans TreeRenderer: tabel ber-field trees + salah satu throws/visuals/container
-local function isTrInst(v)
-    return type(v) == "table" and type(rawget(v, "trees")) == "table"
-        and (rawget(v, "throws") ~= nil or rawget(v, "visuals") ~= nil or rawget(v, "container") ~= nil)
-end
-local function isWorldT(v)
-    return type(v) == "table" and type(rawget(v, "fg")) == "table" and type(rawget(v, "bg")) == "table"
-        and type(rawget(v, "w")) == "number" and type(rawget(v, "h")) == "number"
-end
-local trInst, world
+local tryPlant, tryPlace, backpack
 for _, v in ipairs(all) do
-    if type(v) == "table" then
-        if not trInst and isTrInst(v) then trInst = v end
-        if not world and isWorldT(v) then world = v end
-    end
-end
--- jalur cadangan: upvalue tryUse (terbukti di probe v7)
-if (not trInst or not world) and getupvalues then
-    local tryUseFn
-    for _, v in ipairs(all) do
-        if type(v) == "function" then
-            local skip = false
-            if isexecutorclosure then
-                local okE, isE = pcall(isexecutorclosure, v)
-                if okE and isE then skip = true end
-            end
-            if not skip then
-                local okN, nm = pcall(debug.info, v, "n")
-                if okN and nm == "tryUse" then tryUseFn = v break end
-            end
+    if type(v) == "function" then
+        local skip = false
+        if isexecutorclosure then
+            local okE, isE = pcall(isexecutorclosure, v)
+            if okE and isE then skip = true end
         end
-    end
-    if tryUseFn then
-        local okU, ups = pcall(getupvalues, tryUseFn)
-        if okU and type(ups) == "table" then
-            for _, u in pairs(ups) do
-                if type(u) == "table" then
-                    if not trInst and isTrInst(u) then trInst = u end
-                    if not world and isWorldT(u) then world = u end
-                end
-            end
-        end
-        add("jalur tryUse: dipakai, instans=" .. tostring(trInst ~= nil) .. " world=" .. tostring(world ~= nil))
-    else
-        add("jalur tryUse: tryUse tidak ketemu")
-    end
-end
-
-local firstKey, firstEntry
-if trInst then
-    local trees = rawget(trInst, "trees")
-    local n, nk = 0, {}
-    for k, e in pairs(trees) do
-        n += 1
-        if #nk < 4 then nk[#nk + 1] = k end
-        if not firstKey then firstKey, firstEntry = k, e end
-    end
-    add("TreeRenderer instans: KETEMU, trees isi=" .. n .. " pohon")
-    add("  contoh key: " .. table.concat(nk, " | ") .. " (type " .. type(firstKey) .. ")")
-    local shown = 0
-    for k, e in pairs(trees) do
-        dumpEntry(e, "  tree[" .. tostring(k) .. "]")
-        shown += 1
-        if shown >= 4 then break end
-    end
-else
-    add("TreeRenderer instans: TIDAK ketemu")
-end
-
--- 2) class TreeRenderer: coba get/info/isRipe di pohon pertama
-local Shared = game:GetService("ReplicatedStorage"):FindFirstChild("Shared")
-local TRClass
-if Shared then
-    local ok, m = pcall(require, Shared:FindFirstChild("TreeRenderer"))
-    if ok then TRClass = m end
-end
-if TRClass and firstKey ~= nil then
-    local x, y
-    if type(firstKey) == "number" and world then
-        x = firstKey % world.w
-        y = math.floor(firstKey / world.w)
-    elseif type(firstKey) == "string" then
-        local a, b = tostring(firstKey):match("^(%d+)[,;:](%d+)$")
-        if a then x, y = tonumber(a), tonumber(b) end
-    end
-    if type(firstEntry) == "table" then
-        local ex, ey = rawget(firstEntry, "x"), rawget(firstEntry, "y")
-        if type(ex) == "number" and type(ey) == "number" then x, y = ex, ey end
-    end
-    add("  uji class di tile x=" .. tostring(x) .. " y=" .. tostring(y))
-    if x and y then
-        for _, fname in ipairs({ "info", "get", "isRipe" }) do
-            local f = rawget(TRClass, fname)
-            if type(f) == "function" then
-                local ok1, r1 = pcall(f, x, y)
-                if ok1 and r1 ~= nil then
-                    if type(r1) == "table" then dumpEntry(r1, "  class." .. fname .. "(x,y)") else add("  class." .. fname .. "(x,y) = " .. tostring(r1)) end
-                else
-                    local ok2, r2 = pcall(f, TRClass, x, y)
-                    if ok2 and r2 ~= nil then
-                        if type(r2) == "table" then dumpEntry(r2, "  class." .. fname .. "(:x,y)") else add("  class." .. fname .. "(:x,y) = " .. tostring(r2)) end
-                    else
-                        add("  class." .. fname .. ": dua cara panggil gagal/nil (" .. tostring(r1):sub(1, 60) .. ")")
+        if not skip then
+            local okN, nm = pcall(debug.info, v, "n")
+            if okN and nm == "tryUse" then
+                local okU, ups = pcall(getupvalues, v)
+                if okU and type(ups) == "table" then
+                    for _, u in pairs(ups) do
+                        if type(u) == "function" then
+                            local okN2, nm2 = pcall(debug.info, u, "n")
+                            if okN2 then
+                                if nm2 == "tryPlant" then tryPlant = u
+                                elseif nm2 == "tryPlace" then tryPlace = u end
+                            end
+                        elseif type(u) == "table" and type(rawget(u, "onItemSelected")) == "function" then
+                            backpack = u
+                        end
                     end
                 end
+                break
             end
         end
     end
-else
-    add("class TreeRenderer: " .. (TRClass and "ada, tapi belum ada pohon buat uji" or "gagal require"))
 end
+add("tryPlant=" .. tostring(tryPlant ~= nil) .. " tryPlace=" .. tostring(tryPlace ~= nil) .. " backpack=" .. tostring(backpack ~= nil))
 
--- 3) playersInWorld dari world
-if world then
-    local piw = rawget(world, "playersInWorld")
-    add("world: " .. tostring(rawget(world, "name")) .. " playersInWorld type=" .. type(piw))
-    if type(piw) == "table" then
-        local n, shown = 0, 0
-        for k, e in pairs(piw) do
-            n += 1
-            if shown < 3 then
-                if type(e) == "table" then dumpEntry(e, "  piw[" .. tostring(k) .. "]") else add("  piw[" .. tostring(k) .. "] = " .. tostring(e)) end
-                shown += 1
+local selFn = backpack and rawget(backpack, "onItemSelected")
+if selFn then
+    local okA, np, isv = pcall(debug.info, selFn, "a")
+    add("onItemSelected arity: numparams=" .. tostring(okA and np) .. " variadic=" .. tostring(okA and isv))
+    shallow(backpack, "backpack")
+    local cells = rawget(backpack, "cells")
+    if type(cells) == "table" then
+        local idx = 0
+        for k, c in pairs(cells) do
+            idx += 1
+            if idx <= 10 then
+                if type(c) == "table" then shallow(c, "  cell[" .. tostring(k) .. "]") else add("  cell[" .. tostring(k) .. "] = " .. tostring(c)) end
             end
         end
-        add("  playersInWorld isi=" .. n)
-    else
-        add("  playersInWorld = " .. tostring(piw))
+        add("  cells total=" .. idx)
     end
-else
-    add("world: TIDAK ketemu")
 end
 
--- 4) aktor pemain lain (userId beda) — sumber posisi pemain
-local others = {}
-for _, v in ipairs(all) do
-    if type(v) == "table" then
-        local uid = rawget(v, "userId")
-        if type(uid) == "number" and uid ~= LP.UserId and type(rawget(v, "api")) == "table"
-            and type(rawget(v, "x")) == "number" and type(rawget(v, "y")) == "number" then
-            others[uid] = v
+-- 3) eksperimen seleksi: upvalue angka tryPlant/tryPlace sebelum & sesudah
+local function snapNums(fn)
+    local s = {}
+    if not fn then return s end
+    local okU, ups = pcall(getupvalues, fn)
+    if okU and type(ups) == "table" then
+        for i, u in pairs(ups) do
+            if type(u) == "number" then s[i] = u end
         end
     end
+    return s
 end
-local nOth = 0
-for uid, a in pairs(others) do
-    nOth += 1
-    if nOth <= 3 then dumpEntry(a, "  aktor lain uid=" .. uid) end
+local function diffReport(tag, fn, before)
+    local after = snapNums(fn)
+    local any = false
+    for i, v in pairs(after) do
+        if before[i] ~= v then
+            add("  " .. tag .. " upvalue[" .. tostring(i) .. "]: " .. tostring(before[i]) .. " -> " .. tostring(v))
+            any = true
+        end
+    end
+    if not any then add("  " .. tag .. ": tidak ada upvalue angka berubah") end
 end
-add("aktor pemain lain: " .. nOth .. " userId unik")
+if selFn and caveId and (tryPlant or tryPlace) then
+    local target = tryPlant or tryPlace
+    local function trial(tag, callFn)
+        local before = snapNums(target)
+        local ok, err = pcall(callFn)
+        add("coba " .. tag .. ": ok=" .. tostring(ok) .. (ok and "" or (" err=" .. tostring(err):sub(1, 70))))
+        diffReport("tryPlant", target, before)
+        task.wait(0.3)
+    end
+    trial("(backpack, id)", function() return selFn(backpack, caveId) end)
+    trial("(id)", function() return selFn(caveId) end)
+    -- cari indeks cell berisi seed ini
+    local cells = backpack and rawget(backpack, "cells")
+    local cellIdx
+    if type(cells) == "table" then
+        for k, c in pairs(cells) do
+            if type(c) == "table" and (rawget(c, "id") == caveId or rawget(c, "itemId") == caveId or rawget(c, "selectedId") == caveId) then
+                cellIdx = k
+                break
+            elseif c == caveId then
+                cellIdx = k
+                break
+            end
+        end
+    end
+    add("cell berisi seed: " .. tostring(cellIdx))
+    if cellIdx ~= nil then
+        trial("(backpack, cellIdx)", function() return selFn(backpack, cellIdx) end)
+        trial("(cellIdx)", function() return selFn(cellIdx) end)
+    end
+else
+    add("eksperimen seleksi dilewati (selFn/caveId/fungsi tanam tidak lengkap)")
+end
 
-add("== PROBE v17 SELESAI ==")
+add("== PROBE v18 SELESAI ==")
 show()

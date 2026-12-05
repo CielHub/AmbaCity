@@ -1,9 +1,9 @@
--- GROWCITY PROBE v19: state seleksi tinggal di mana? + TES TANAM LIVE 1 seed.
--- Jalanin di world farm, berdiri di lahan kosong. Panel + print + setclipboard.
--- CATATAN: probe ini BENERAN menanam 1 Cave Background Seed buat bukti.
+-- GROWCITY PROBE v20: selectedId tinggal di mana? Diff isi tabel-tabel yang
+-- bisa dijangkau tryPlant/tryPlace/backpack sesudah tiap cara panggil seleksi.
+-- TIDAK menanam apa pun. Panel + print + setclipboard.
 local out = {}
 local function add(s) out[#out + 1] = tostring(s) end
-add("== GROWCITY PROBE v19 ==")
+add("== GROWCITY PROBE v20 ==")
 
 local Players = game:GetService("Players")
 local LP = Players.LocalPlayer
@@ -38,11 +38,8 @@ if getgc then
     local ok, res = pcall(getgc, true)
     if ok and type(res) == "table" then all = res end
 end
-add("getgc: " .. #all .. " objek")
 
--- panen tryUse -> tryPlant/tryPlace/backpack + world + aktor + inventory + TreeRenderer
-local tryPlant, tryPlace, backpack, world, inv, trInst
-local actor, actorNow = nil, -1
+local tryPlant, tryPlace, backpack
 for _, v in ipairs(all) do
     if type(v) == "function" and not tryPlant then
         local skip = false
@@ -69,118 +66,80 @@ for _, v in ipairs(all) do
                 end
             end
         end
-    elseif type(v) == "table" then
-        if not world and type(rawget(v, "fg")) == "table" and type(rawget(v, "bg")) == "table"
-            and type(rawget(v, "w")) == "number" and type(rawget(v, "h")) == "number" then
-            world = v
-        end
-        if not inv and type(rawget(v, "counts")) == "table" and type(rawget(v, "order")) == "table"
-            and type(rawget(v, "capacity")) == "number" then
-            inv = v
-        end
-        if not trInst and type(rawget(v, "trees")) == "table"
-            and (rawget(v, "throws") ~= nil or rawget(v, "visuals") ~= nil or rawget(v, "container") ~= nil) then
-            trInst = v
-        end
-        if rawget(v, "userId") == LP.UserId and type(rawget(v, "api")) == "table"
-            and type(rawget(v, "x")) == "number" and type(rawget(v, "y")) == "number" then
-            local nw = rawget(v, "now")
-            if type(nw) ~= "number" or nw >= actorNow then
-                actor, actorNow = v, (type(nw) == "number" and nw or 0)
+    end
+end
+add("tryPlant=" .. tostring(tryPlant ~= nil) .. " tryPlace=" .. tostring(tryPlace ~= nil) .. " backpack=" .. tostring(backpack ~= nil))
+
+-- kumpulkan semua tabel yang dipantau: backpack + upvalue tabel tryPlant/tryPlace
+local watched = {} -- [tbl] = name
+if backpack then watched[backpack] = "backpack" end
+local function collect(fn, tag)
+    if not fn then return end
+    local okU, ups = pcall(getupvalues, fn)
+    if okU and type(ups) == "table" then
+        for i, u in pairs(ups) do
+            if type(u) == "table" and not watched[u] then
+                watched[u] = tag .. ".up" .. tostring(i)
             end
         end
     end
 end
-add("tryPlant=" .. tostring(tryPlant ~= nil) .. " backpack=" .. tostring(backpack ~= nil)
-    .. " world=" .. tostring(world ~= nil) .. " inv=" .. tostring(inv ~= nil)
-    .. " trInst=" .. tostring(trInst ~= nil) .. " aktor=" .. tostring(actor ~= nil))
+collect(tryPlant, "tryPlant")
+collect(tryPlace, "tryPlace")
+local nWatched = 0
+for _ in pairs(watched) do nWatched += 1 end
+add("tabel dipantau: " .. nWatched)
 
-local SEED = 15 -- Cave Background Seed (probe v18)
+local function snap()
+    local s = {}
+    for t, name in pairs(watched) do
+        for k, v in pairs(t) do
+            local tv = type(v)
+            if tv == "number" or tv == "string" or tv == "boolean" then
+                s[name .. "." .. tostring(k)] = v
+            end
+        end
+    end
+    return s
+end
+local function diff(tag, before, after)
+    local any = false
+    for k, v in pairs(after) do
+        if before[k] ~= v then
+            add("  " .. tag .. ": " .. k .. " = " .. tostring(before[k]) .. " -> " .. tostring(v))
+            any = true
+        end
+    end
+    for k, v in pairs(before) do
+        if after[k] == nil then
+            add("  " .. tag .. ": " .. k .. " = " .. tostring(v) .. " -> nil")
+            any = true
+        end
+    end
+    if not any then add("  " .. tag .. ": tidak ada field berubah") end
+end
+
+local SEED = 15
 local selFn = backpack and rawget(backpack, "onItemSelected")
 local cells = backpack and rawget(backpack, "cells")
-local function selState(tag)
-    if not backpack then add("  " .. tag .. ": backpack tidak ada") return end
-    local idx = rawget(backpack, "index")
-    local cid = nil
-    if type(cells) == "table" and idx ~= nil then
-        local c = cells[idx]
-        if type(c) == "table" then cid = rawget(c, "id") end
+if selFn then
+    local function trial(tag, fn)
+        local b = snap()
+        local ok, err = pcall(fn)
+        task.wait(0.25)
+        local a = snap()
+        add("coba " .. tag .. ": ok=" .. tostring(ok) .. (ok and "" or (" err=" .. tostring(err):sub(1, 60))))
+        diff(tag, b, a)
     end
-    add("  " .. tag .. ": index=" .. tostring(idx) .. " itemDiIndex=" .. tostring(cid))
-end
-local function countSeed()
-    if inv then local c = rawget(inv, "counts") return (type(c) == "table" and c[SEED]) or 0 end
-    return -1
-end
-local function treeCount()
-    if not trInst then return -1 end
-    local t = rawget(trInst, "trees")
-    if type(t) ~= "table" then return -1 end
-    local n = 0
-    for _ in pairs(t) do n += 1 end
-    return n
-end
-
-if selFn and type(cells) == "table" then
-    selState("awal")
-    local okA = pcall(selFn, 5)
-    add("coba sel(5) [indeks cell seed]: ok=" .. tostring(okA))
-    selState("sesudah sel(5)")
-    local okB = pcall(selFn, SEED)
-    add("coba sel(15) [id item]: ok=" .. tostring(okB))
-    selState("sesudah sel(15)")
-    local okC = pcall(selFn, cells[5])
-    add("coba sel(cell[5]) [tabel cell]: ok=" .. tostring(okC))
-    selState("sesudah sel(cell)")
-    -- kembalikan seleksi ke cell seed (indeks 5) buat tes tanam
-    pcall(selFn, 5)
-    selState("final buat tes tanam")
-else
-    add("uji seleksi dilewati (selFn/cells tidak lengkap)")
-end
-
--- TES TANAM LIVE
-if tryPlant and world and actor then
-    local px, py = math.floor(actor.x), math.floor(actor.y)
-    local function fgAt(x, y)
-        local row = world.fg[y]
-        return (row and row[x]) or 0
-    end
-    local function bgAt(x, y)
-        local row = world.bg[y]
-        return (row and row[x]) or 0
-    end
-    local cands = { {0, 0}, {-1, 0}, {1, 0}, {-2, 0}, {2, 0}, {-1, 1}, {0, 1}, {1, 1}, {-1, -1}, {0, -1}, {1, -1} }
-    local tx, ty
-    for _, d in ipairs(cands) do
-        local cx, cy = px + d[1], py + d[2]
-        if fgAt(cx, cy) == 0 and (fgAt(cx, cy + 1) ~= 0 or bgAt(cx, cy + 1) ~= 0) then
-            tx, ty = cx, cy
-            break
-        end
-    end
-    add("posisi aktor: " .. px .. "," .. py .. " | tile tanam: " .. tostring(tx) .. "," .. tostring(ty))
-    if tx then
-        add("sebelum: seed di tas=" .. countSeed() .. " pohon terdaftar=" .. treeCount() .. " fg target=" .. fgAt(tx, ty))
-        local okP, errP = pcall(tryPlant, tx, ty)
-        add("tryPlant(" .. tx .. "," .. ty .. "): ok=" .. tostring(okP) .. (okP and "" or (" err=" .. tostring(errP):sub(1, 80))))
-        task.wait(0.9)
-        add("sesudah: seed di tas=" .. countSeed() .. " pohon terdaftar=" .. treeCount() .. " fg target=" .. fgAt(tx, ty))
-        if trInst then
-            local t = rawget(trInst, "trees")
-            local e = type(t) == "table" and t[ty * world.w + tx]
-            if type(e) == "table" then
-                add("entri pohon baru: id=" .. tostring(rawget(e, "id")) .. " p=" .. tostring(rawget(e, "p")))
-            else
-                add("entri pohon di target: tidak ada")
-            end
-        end
-    else
-        add("tidak ada tile tanam valid di sekitar aktor (berdiri di lahan kosong dulu)")
+    trial("sel(backpack, 15) [bentuk adapter lama]", function() return selFn(backpack, SEED) end)
+    trial("sel(15) [id item]", function() return selFn(SEED) end)
+    trial("sel(5) [indeks cell]", function() return selFn(5) end)
+    if type(cells) == "table" and cells[5] then
+        trial("sel(cell[5]) [tabel cell]", function() return selFn(cells[5]) end)
     end
 else
-    add("tes tanam dilewati (tryPlant/world/aktor tidak lengkap)")
+    add("selFn tidak ketemu")
 end
 
-add("== PROBE v19 SELESAI ==")
+add("== PROBE v20 SELESAI ==")
 show()

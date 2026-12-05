@@ -1729,6 +1729,35 @@ function Gc.othersObj()
     return obj
 end
 
+-- GrowCity (GC v1.0.15): daftar drop resmi game = instans DropRenderer.
+-- Entrinya {uid, id, x, y (tile), n, armed} — persis bentuk yang dibaca
+-- Drops.touchAll/collectTick — dan tabel .drops-nya HIDUP (drop muncul
+-- dan hilang di tabel yang sama), jadi Drops.list cukup menunjuk ke
+-- sana sekali dan selalu segar. Cara lama (tebakan bentuk ala Growlock)
+-- cuma ketemu kalau pas connect lagi ada drop tergeletak di tanah;
+-- instans ini dicari apa pun isi tanahnya, jadi Drop tidak lotre lagi.
+function Gc.findDrops()
+    local inst = Gc.DropInst
+    if not (inst and type(rawget(inst, "drops")) == "table") then
+        inst = nil
+        if getgc then
+            local okG, all = pcall(getgc, true)
+            if okG and type(all) == "table" then
+                for _, v in ipairs(all) do
+                    if type(v) == "table" and type(rawget(v, "drops")) == "table"
+                        and type(rawget(v, "byUid")) == "table" and rawget(v, "localUserId") ~= nil then
+                        inst = v
+                        break
+                    end
+                end
+            end
+        end
+        Gc.DropInst = inst
+    end
+    if inst then Drops.list = rawget(inst, "drops") end
+    return Drops.list ~= nil
+end
+
 local function findRefs()
     Refs.World, Refs.Inv, Refs.SetTile, Refs.State, Refs.Punch, Refs.Menu = nil, nil, nil, nil, nil, nil
     Refs.Gems = nil
@@ -2483,6 +2512,9 @@ local function findDropRefs(deep)
             end
         end
     end
+    -- GrowCity (GC v1.0.15): jalur Growlock di atas tidak ada di game ini;
+    -- sambungkan ke DropRenderer resmi game.
+    if not Drops.list then Gc.findDrops() end
     return Drops.list ~= nil
 end
 
@@ -9100,7 +9132,7 @@ BootMark("F: mau bikin window")
 local Window = I18N.wrap(WindUI:CreateWindow({
     Title = "GrowCity",
     Icon = "sprout",
-    Author = "GC v1.0.14 | Tester",
+    Author = "GC v1.0.15 | Tester",
     Folder = "KzoyzCity",
     Size = UDim2.fromOffset(640, 380),
     Theme = "Dark",

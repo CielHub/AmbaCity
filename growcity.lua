@@ -1464,6 +1464,61 @@ local function isGameFn(fn)
     return true
 end
 
+-- GrowCity: fungsi aksi asli game (tryBreak/tryPlant/tryPlace) adalah closure
+-- di LocalScript GameClient; dipanen dari upvalue fungsi tryUse (GC v1.0.6).
+local GcBreak, GcPlant, GcPlace, GcBackpack = nil, nil, nil, nil
+local function gcHarvestActions()
+    if (Refs.Punch and Refs.SetTile) or not getgc or not getupvalues then return end
+    local okG, all = pcall(getgc, true)
+    if not okG or type(all) ~= "table" then return end
+    local tryUseFn
+    for _, v in ipairs(all) do
+        if type(v) == "function" then
+            local skip = false
+            if isexecutorclosure then
+                local okE, isE = pcall(isexecutorclosure, v)
+                if okE and isE then skip = true end
+            end
+            if not skip then
+                local okN, nm = pcall(debug.info, v, "n")
+                if okN and nm == "tryUse" then tryUseFn = v break end
+            end
+        end
+    end
+    if not tryUseFn then return end
+    local okU, ups = pcall(getupvalues, tryUseFn)
+    if not okU or type(ups) ~= "table" then return end
+    for _, u in pairs(ups) do
+        if type(u) == "function" then
+            local okN, nm = pcall(debug.info, u, "n")
+            if okN then
+                if nm == "tryBreak" then GcBreak = u
+                elseif nm == "tryPlant" then GcPlant = u
+                elseif nm == "tryPlace" then GcPlace = u end
+            end
+        elseif type(u) == "table" and type(rawget(u, "onItemSelected")) == "function" then
+            GcBackpack = u
+        end
+    end
+    if GcBreak and not Refs.Punch then Refs.Punch = GcBreak end
+    if (GcPlace or GcPlant) and not Refs.SetTile then
+        Refs.SetTile = function(layer, x, y, id)
+            -- game menaruh item yang sedang terseleksi: pilih dulu di quickbar
+            if GcBackpack then
+                local sel = rawget(GcBackpack, "onItemSelected")
+                if type(sel) == "function" then
+                    if not pcall(sel, GcBackpack, id) then pcall(sel, id) end
+                end
+            end
+            local it = ItemDB[id]
+            if it and it.kind == "seed" and GcPlant then return GcPlant(x, y) end
+            if GcPlace then return GcPlace(x, y) end
+            if GcPlant then return GcPlant(x, y) end
+            error("fungsi place GrowCity tidak ketemu")
+        end
+    end
+end
+
 local function findRefs()
     Refs.World, Refs.Inv, Refs.SetTile, Refs.State, Refs.Punch, Refs.Menu = nil, nil, nil, nil, nil, nil
     Refs.Gems = nil
@@ -1564,6 +1619,7 @@ local function findRefs()
         local actor = gcActor
         Refs.State = function() return actor end
     end
+    gcHarvestActions()
     return Refs.World ~= nil
 end
 
@@ -2659,6 +2715,37 @@ do
         State.MenuDiag = nil
         warn("[GrowCity] isDown game tidak ketemu (WorldMenu ok=" .. tostring(MenuModOk) .. ", "
             .. tostring(MenuModule) .. "). Tekan 'Diagnosa Gerak' di tab Koneksi.")
+    end
+end
+
+-- GrowCity tidak punya isDown: tombol arah disimulasikan sebagai ketukan
+-- keyboard asli lewat VirtualInputManager (terbukti menggerakkan karakter
+-- di probe v13). Driver ini mencerminkan AutoInput (+ tahan Fly) ke
+-- tombol A/D/Spasi/S setiap frame, hanya mengirim saat status berubah.
+do
+    local VIM = nil
+    pcall(function() VIM = game:GetService("VirtualInputManager") end)
+    if VIM then
+        State.VimMove = true
+        local pressed = { left = false, right = false, jump = false, down = false }
+        local KEYS = {
+            left = Enum.KeyCode.A, right = Enum.KeyCode.D,
+            jump = Enum.KeyCode.Space, down = Enum.KeyCode.S,
+        }
+        local function syncKey(name, want)
+            want = want and true or false
+            if pressed[name] == want then return end
+            pressed[name] = want
+            pcall(function() VIM:SendKeyEvent(want, KEYS[name], false, game) end)
+        end
+        table.insert(Connections, RunService.Heartbeat:Connect(function()
+            local on = alive()
+            local a = AutoInput
+            syncKey("left", on and a.active and a.left)
+            syncKey("right", on and a.active and a.right)
+            syncKey("jump", on and ((a.active and a.jump) or (Misc.Ghost and Misc.UpHeld)))
+            syncKey("down", on and ((a.active and a.down) or (Misc.Ghost and Misc.DownHeld)))
+        end))
     end
 end
 
@@ -8789,7 +8876,7 @@ BootMark("F: mau bikin window")
 local Window = I18N.wrap(WindUI:CreateWindow({
     Title = "GrowCity",
     Icon = "sprout",
-    Author = "GC v1.0.5 | Tester",
+    Author = "GC v1.0.6 | Tester",
     Folder = "KzoyzCity",
     Size = UDim2.fromOffset(640, 380),
     Theme = "Dark",

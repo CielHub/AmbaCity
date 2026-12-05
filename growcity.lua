@@ -1493,17 +1493,43 @@ local Gc = {}
 -- Refs.SetTile versi GrowCity: game menaruh item yang sedang terseleksi,
 -- jadi pilih dulu di quickbar; seed ditanam pakai tryPlant.
 function Gc.SetTile(layer, x, y, id)
-    if Gc.Backpack then
-        local sel = rawget(Gc.Backpack, "onItemSelected")
-        if type(sel) == "function" then
-            if not pcall(sel, Gc.Backpack, id) then pcall(sel, id) end
+    if id == 0 then return true end -- GC: tile dikosongkan lewat pukulan (tryBreak), bukan tryPlace
+    local it = ItemDB[id]
+    local isSeed = it and it.kind == "seed"
+    -- Seleksi GrowCity (GC v1.0.12, probe v21): item aktif dibaca game dari
+    -- backpack.index (indeks cell quickbar). onItemSelected cuma callback UI
+    -- dan terbukti tidak menyetel apa pun (probe v18/v20).
+    local bp = Gc.Backpack
+    local selOk = false
+    if bp and type(rawget(bp, "cells")) == "table" then
+        local cells = rawget(bp, "cells")
+        for ci, c in pairs(cells) do
+            if type(c) == "table" and rawget(c, "id") == id then
+                pcall(function() bp.index = ci end)
+                selOk = rawget(bp, "index") == ci
+                break
+            end
         end
     end
-    local it = ItemDB[id]
-    if it and it.kind == "seed" and Gc.Plant then return Gc.Plant(x, y) end
-    if Gc.Place then return Gc.Place(x, y) end
-    if Gc.Plant then return Gc.Plant(x, y) end
-    error("fungsi place GrowCity tidak ketemu")
+    if not selOk then
+        local sel = bp and rawget(bp, "onItemSelected")
+        if type(sel) == "function" then pcall(sel, id) end
+        -- Seed WAJIB terverifikasi terpilih dulu; gagal = batalkan lewat
+        -- error supaya sendSetTile gagal dan seed tidak terpotong buat
+        -- tanam yang tidak terjadi (bug seed hilang v1.0.11).
+        if isSeed then error("GC: seed " .. tostring(id) .. " tidak ada di quickbar") end
+    end
+    local fn = isSeed and Gc.Plant or Gc.Place
+    if not fn then error("fungsi place GrowCity tidak ketemu") end
+    local res = fn(x, y)
+    if Refs.Inv then
+        -- Kompensasi potong dobel (GC v1.0.12): tryPlant/tryPlace game SUDAH
+        -- memotong item dari tas sendiri (terbukti probe v19: seed 2 -> 1),
+        -- tapi semua pemanggil sendSetTile juga memotong 1x — tambah balik 1
+        -- di sini supaya total potongan lokal tepat 1.
+        pcall(function() Refs.Inv:add(id, 1) end)
+    end
+    return res
 end
 
 function Gc.applyActions()
@@ -5369,7 +5395,7 @@ end
 local function plantSeed(x, y)
     local id = FC.seed
     if not id or invCount(id) <= 0 then return false end
-    sendSetTile("fg", x, y, id)
+    if not sendSetTile("fg", x, y, id) then return false end -- GC v1.0.12: setTile gagal = jangan potong seed
     if Refs.Inv then pcall(function() Refs.Inv:remove(id, 1) end) end
     FC.onPlant()
     FC.status("Tanam " .. itemName(id) .. " (" .. x .. "," .. y .. ")")
@@ -9044,7 +9070,7 @@ BootMark("F: mau bikin window")
 local Window = I18N.wrap(WindUI:CreateWindow({
     Title = "GrowCity",
     Icon = "sprout",
-    Author = "GC v1.0.11 | Tester",
+    Author = "GC v1.0.12 | Tester",
     Folder = "KzoyzCity",
     Size = UDim2.fromOffset(640, 380),
     Theme = "Dark",
@@ -12405,11 +12431,13 @@ local function reconnect(show)
     -- 2) scan lengkap (GrowCity: objek game kadang belum lahir saat connect
     -- ditekan — ulangi sampai referensi inti lengkap, maks 4x) (GC v1.0.7)
     findRefs()
+    if not Refs.Trees then pcall(Auto.findTreeRefs) end
     local gcTries = 0
-    while gcTries < 4 and not (Refs.World and Refs.Inv and Refs.State and Refs.Punch and Refs.SetTile) do
+    while gcTries < 4 and not (Refs.World and Refs.Inv and Refs.State and Refs.Punch and Refs.SetTile and Refs.Trees) do
         gcTries += 1
         task.wait(0.8)
         findRefs()
+        if not Refs.Trees then pcall(Auto.findTreeRefs) end
     end
     watchInventory()
     pcall(doInvRefresh, true) -- langsung di thread ini (thread INIT / antrian UI), bukan thread tombol

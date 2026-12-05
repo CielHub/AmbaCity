@@ -1467,8 +1467,34 @@ end
 -- GrowCity: fungsi aksi asli game (tryBreak/tryPlant/tryPlace) adalah closure
 -- di LocalScript GameClient; dipanen dari upvalue fungsi tryUse (GC v1.0.6).
 local GcBreak, GcPlant, GcPlace, GcBackpack = nil, nil, nil, nil
+local SavedInv = nil -- instans Inventory terakhir yang ketemu (menetap antar world)
+
+-- Refs.SetTile versi GrowCity: game menaruh item yang sedang terseleksi,
+-- jadi pilih dulu di quickbar; seed ditanam pakai tryPlant.
+local function GcSetTile(layer, x, y, id)
+    if GcBackpack then
+        local sel = rawget(GcBackpack, "onItemSelected")
+        if type(sel) == "function" then
+            if not pcall(sel, GcBackpack, id) then pcall(sel, id) end
+        end
+    end
+    local it = ItemDB[id]
+    if it and it.kind == "seed" and GcPlant then return GcPlant(x, y) end
+    if GcPlace then return GcPlace(x, y) end
+    if GcPlant then return GcPlant(x, y) end
+    error("fungsi place GrowCity tidak ketemu")
+end
+
+local function gcApplyActions()
+    if GcBreak and not Refs.Punch then Refs.Punch = GcBreak end
+    if (GcPlace or GcPlant) and not Refs.SetTile then Refs.SetTile = GcSetTile end
+end
+
 local function gcHarvestActions()
-    if (Refs.Punch and Refs.SetTile) or not getgc or not getupvalues then return end
+    -- fungsi aksi game menetap antar world: kalau sudah pernah dipanen,
+    -- cukup pasang lagi — scan ulang bisa kelewat timing (GC v1.0.7)
+    if GcBreak or GcPlace or GcPlant then gcApplyActions() return end
+    if not getgc or not getupvalues then return end
     local okG, all = pcall(getgc, true)
     if not okG or type(all) ~= "table" then return end
     local tryUseFn
@@ -1500,23 +1526,7 @@ local function gcHarvestActions()
             GcBackpack = u
         end
     end
-    if GcBreak and not Refs.Punch then Refs.Punch = GcBreak end
-    if (GcPlace or GcPlant) and not Refs.SetTile then
-        Refs.SetTile = function(layer, x, y, id)
-            -- game menaruh item yang sedang terseleksi: pilih dulu di quickbar
-            if GcBackpack then
-                local sel = rawget(GcBackpack, "onItemSelected")
-                if type(sel) == "function" then
-                    if not pcall(sel, GcBackpack, id) then pcall(sel, id) end
-                end
-            end
-            local it = ItemDB[id]
-            if it and it.kind == "seed" and GcPlant then return GcPlant(x, y) end
-            if GcPlace then return GcPlace(x, y) end
-            if GcPlant then return GcPlant(x, y) end
-            error("fungsi place GrowCity tidak ketemu")
-        end
-    end
+    gcApplyActions()
 end
 
 local function findRefs()
@@ -1619,6 +1629,10 @@ local function findRefs()
         local actor = gcActor
         Refs.State = function() return actor end
     end
+    -- GrowCity: instans Inventory menetap antar world; kalau scan kali ini
+    -- kelewat (timing), pakai instans yang pernah ketemu (GC v1.0.7)
+    if Refs.Inv then SavedInv = Refs.Inv
+    elseif SavedInv then Refs.Inv = SavedInv end
     gcHarvestActions()
     return Refs.World ~= nil
 end
@@ -8876,7 +8890,7 @@ BootMark("F: mau bikin window")
 local Window = I18N.wrap(WindUI:CreateWindow({
     Title = "GrowCity",
     Icon = "sprout",
-    Author = "GC v1.0.6 | Tester",
+    Author = "GC v1.0.7 | Tester",
     Folder = "KzoyzCity",
     Size = UDim2.fromOffset(640, 380),
     Theme = "Dark",
@@ -12234,8 +12248,15 @@ local function reconnect(show)
         pcall(doInvRefresh, true)
         task.wait() -- biar dropdown tampil dulu sebelum scan lengkap (scan menahan layar sebentar)
     end
-    -- 2) scan lengkap
+    -- 2) scan lengkap (GrowCity: objek game kadang belum lahir saat connect
+    -- ditekan — ulangi sampai referensi inti lengkap, maks 4x) (GC v1.0.7)
     findRefs()
+    local gcTries = 0
+    while gcTries < 4 and not (Refs.World and Refs.Inv and Refs.State and Refs.Punch and Refs.SetTile) do
+        gcTries += 1
+        task.wait(0.8)
+        findRefs()
+    end
     watchInventory()
     pcall(doInvRefresh, true) -- langsung di thread ini (thread INIT / antrian UI), bukan thread tombol
     findDropRefs(true)

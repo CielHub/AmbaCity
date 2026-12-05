@@ -2763,6 +2763,12 @@ do
     end
 end
 
+-- GrowCity: gerbang fitur yang dulu menuntut WorldMenu.isDown sekarang
+-- menerima driver VirtualInputManager juga (GC v1.0.8).
+local function moveControlOk()
+    return OrigIsDown ~= nil or State.VimMove == true
+end
+
 -- Pasang walkspeed & fly tiap frame (game bisa menimpanya)
 table.insert(Connections, RunService.Heartbeat:Connect(function()
     local w = Refs.World
@@ -3969,7 +3975,7 @@ end
 -- lalu balik lagi ke posisi kerja (hx, hy). Hasil: true = sudah balik ke posisi kerja.
 function Drops.touchAll(tiles, hx, hy)
     local list = Drops.list
-    if not list or not OrigIsDown then return false end
+    if not list or not moveControlOk() then return false end
     local function dropsAt(t)
         for _, d in ipairs(list) do
             if type(d) == "table" and type(d.x) == "number" and (d.n or 0) > 0 and d.armed ~= false
@@ -4675,7 +4681,7 @@ end
 local function checkAutoStart()
     if not Refs.World then return "Data world belum ketemu. Tekan 'Hubungkan ke game'" end
     if not Refs.Punch then return "Fungsi pukul game belum ketemu. Tekan 'Hubungkan ke game'" end
-    if not OrigIsDown then return "Kontrol gerak game (WorldMenu.isDown) tidak ketemu" end
+    if not moveControlOk() then return "Kontrol gerak game (WorldMenu.isDown) tidak ketemu" end
     if not playerState() then return "Kamu belum masuk world" end
     return nil
 end
@@ -5856,7 +5862,7 @@ local function spliceRoamLoop(runId)
 end
 
 local function startSpliceRoam()
-    if not OrigIsDown then return "Kontrol gerak game (WorldMenu.isDown) tidak ketemu" end
+    if not moveControlOk() then return "Kontrol gerak game (WorldMenu.isDown) tidak ketemu" end
     table.clear(Splice.Row)
     if not playerState() then return "Kamu belum masuk world" end
     if not Refs.Trees then findTreeRefs() end
@@ -5886,7 +5892,7 @@ end
 -- Pakai A* yang sama, tanpa taruh block.
 local function walkTo(tx, ty, maxSec)
     local w = Refs.World
-    if not w or not OrigIsDown then return false end
+    if not w or not moveControlOk() then return false end
     if tx < 0 or ty < 0 or tx >= w.w or ty >= w.h then return false end
     Move.Homing = true
     autoBegin()
@@ -6608,7 +6614,7 @@ function Pabrik.start()
     local block = blockOfSeed(Pabrik.SeedId)
     if not Refs.World then
         err = "Data world belum ketemu. Tekan 'Hubungkan ke game'"
-    elseif not OrigIsDown then
+    elseif not moveControlOk() then
         err = "Kontrol gerak game (WorldMenu.isDown) tidak ketemu"
     elseif not playerState() then
         err = "Kamu belum masuk world"
@@ -7304,7 +7310,7 @@ function Vend.start()
     local err
     if not Refs.World then
         err = "Data world belum ketemu. Tekan 'Hubungkan ke game'"
-    elseif not OrigIsDown then
+    elseif not moveControlOk() then
         err = "Kontrol gerak game (WorldMenu.isDown) tidak ketemu"
     elseif not playerState() then
         err = "Kamu belum masuk world"
@@ -8257,7 +8263,7 @@ function Build.start()
     local it = Build.BlockId and ItemDB[Build.BlockId]
     if not Refs.World then
         err = "Data world belum ketemu. Tekan 'Hubungkan ke game'"
-    elseif not OrigIsDown then
+    elseif not moveControlOk() then
         err = "Kontrol gerak game (WorldMenu.isDown) tidak ketemu"
     elseif not playerState() then
         err = "Kamu belum masuk world"
@@ -8890,7 +8896,7 @@ BootMark("F: mau bikin window")
 local Window = I18N.wrap(WindUI:CreateWindow({
     Title = "GrowCity",
     Icon = "sprout",
-    Author = "GC v1.0.7 | Tester",
+    Author = "GC v1.0.8 | Tester",
     Folder = "KzoyzCity",
     Size = UDim2.fromOffset(640, 380),
     Theme = "Dark",
@@ -9608,7 +9614,7 @@ do (function() -- fungsi sendiri: variabel di dalam tidak ikut batas 200 local
             local t0 = os.clock()
             while stillBack(token) and os.clock() - t0 < 25 do
                 local okP, ps = pcall(playerState)
-                if Refs.World and OrigIsDown and okP and ps then break end
+                if Refs.World and moveControlOk() and okP and ps then break end
                 task.wait(1)
             end
             if stillBack(token) then
@@ -12537,6 +12543,7 @@ safe(function()
                 add("== Diagnosa Gerak | PlaceVersion " .. tostring(game.PlaceVersion) .. " ==")
                 add(refsText())
                 add("OrigIsDown: " .. (OrigIsDown and ("ada via " .. tostring(State.MenuDiag)) or "TIDAK"))
+                add("Gerak VIM (GrowCity): " .. (State.VimMove and "AKTIF" or "tidak"))
                 add("MenuModOk: " .. tostring(MenuModOk) .. " | "
                     .. (type(MenuModule) == "table" and ("tabel: " .. dumpKeys(MenuModule, 40)) or tostring(MenuModule)))
                 if type(MenuModule) == "table" then

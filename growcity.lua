@@ -1550,6 +1550,129 @@ function Gc.harvestActions()
     Gc.applyActions()
 end
 
+-- Data pohon GrowCity (GC v1.0.11, probe v17 di world BELUGAUUI): registrasi
+-- instans TreeRenderer (.trees) SUDAH berformat Growlock — kunci = indeks
+-- tile (y*W+x), entri = { x, y, id, p = waktu tanam server, g, f, s }.
+-- Jadi Refs.Trees bisa menunjuk langsung ke registrasi live game.
+function Gc.findTrees()
+    if Refs.Trees then return true end
+    local reg
+    if Gc.TreeInst then
+        reg = rawget(Gc.TreeInst, "trees")
+    else
+        if not getgc then return false end
+        local okG, all = pcall(getgc, true)
+        if not okG or type(all) ~= "table" then return false end
+        local function isInst(v)
+            return type(v) == "table" and type(rawget(v, "trees")) == "table"
+                and (rawget(v, "throws") ~= nil or rawget(v, "visuals") ~= nil or rawget(v, "container") ~= nil)
+        end
+        for _, v in ipairs(all) do
+            if isInst(v) then Gc.TreeInst = v reg = rawget(v, "trees") break end
+        end
+        if not Gc.TreeInst and getupvalues then
+            -- jalur cadangan: panen dari upvalue tryUse (terbukti di probe v7)
+            local tryUseFn
+            for _, v in ipairs(all) do
+                if type(v) == "function" then
+                    local skip = false
+                    if isexecutorclosure then
+                        local okE, isE = pcall(isexecutorclosure, v)
+                        if okE and isE then skip = true end
+                    end
+                    if not skip then
+                        local okN, nm = pcall(debug.info, v, "n")
+                        if okN and nm == "tryUse" then tryUseFn = v break end
+                    end
+                end
+            end
+            if tryUseFn then
+                local okU, ups = pcall(getupvalues, tryUseFn)
+                if okU and type(ups) == "table" then
+                    for _, u in pairs(ups) do
+                        if isInst(u) then Gc.TreeInst = u reg = rawget(u, "trees") break end
+                    end
+                end
+            end
+        end
+    end
+    if type(reg) ~= "table" then return false end
+    -- validasi ringan ala treeTableOk: tanpa metatable + contoh entri ber-p angka
+    local plain = getmetatable(reg) == nil
+    if plain then
+        local n = 0
+        for k, e in pairs(reg) do
+            n += 1
+            if n > 6 then break end
+            if type(k) ~= "number" or type(e) ~= "table" or type(rawget(e, "p")) ~= "number" then
+                plain = false
+                break
+            end
+        end
+    end
+    if plain then
+        Refs.Trees, Refs.TreeMode, Refs.TreeP = reg, "idx", "p"
+    else
+        -- cermin polos: salin entri valid apa adanya (idx -> entri game)
+        local mirror = {}
+        for k, e in pairs(reg) do
+            if type(k) == "number" and type(e) == "table" and type(rawget(e, "p")) == "number" then
+                mirror[k] = e
+            end
+        end
+        Refs.Trees, Refs.TreeMode, Refs.TreeP = mirror, "idx", "p"
+    end
+    return true
+end
+
+-- Adapter "pemain lain" GrowCity buat Refs.Others (dipakai Penjaga):
+-- list() membaca playersInWorld milik world live ({ userId, name } per entri,
+-- terbukti di probe v17); where()/playerAt() berburu aktor pemain di getgc.
+function Gc.othersObj()
+    if Gc.OthersObj then return Gc.OthersObj end
+    local obj = {}
+    function obj.list()
+        local w = Refs.World
+        local piw = w and rawget(w, "playersInWorld")
+        if type(piw) == "table" then return piw end
+        return {}
+    end
+    local function actorOf(uid)
+        if not getgc then return nil end
+        local okG, all = pcall(getgc, true)
+        if not okG or type(all) ~= "table" then return nil end
+        local best, bestNow = nil, -1
+        for _, v in ipairs(all) do
+            if type(v) == "table" and rawget(v, "userId") == uid
+                and type(rawget(v, "api")) == "table"
+                and type(rawget(v, "x")) == "number" and type(rawget(v, "y")) == "number" then
+                local nw = rawget(v, "now")
+                if type(nw) ~= "number" or nw >= bestNow then
+                    best, bestNow = v, (type(nw) == "number" and nw or 0)
+                end
+            end
+        end
+        return best
+    end
+    function obj.where(uid) return actorOf(uid) end
+    function obj.playerAt(x, y)
+        if not getgc then return nil end
+        local okG, all = pcall(getgc, true)
+        if not okG or type(all) ~= "table" then return nil end
+        for _, v in ipairs(all) do
+            if type(v) == "table" and type(rawget(v, "userId")) == "number"
+                and type(rawget(v, "api")) == "table"
+                and type(rawget(v, "x")) == "number" and type(rawget(v, "y")) == "number"
+                and math.floor(rawget(v, "x")) == x and math.floor(rawget(v, "y")) == y then
+                return v
+            end
+        end
+        return nil
+    end
+    Gc.OthersObj = obj
+    return obj
+end
+
 local function findRefs()
     Refs.World, Refs.Inv, Refs.SetTile, Refs.State, Refs.Punch, Refs.Menu = nil, nil, nil, nil, nil, nil
     Refs.Gems = nil
@@ -1654,6 +1777,8 @@ local function findRefs()
     -- kelewat (timing), pakai instans yang pernah ketemu (GC v1.0.7)
     if Refs.Inv then Gc.SavedInv = Refs.Inv
     elseif Gc.SavedInv then Refs.Inv = Gc.SavedInv end
+    -- GrowCity: data pemain lain = adapter playersInWorld (GC v1.0.11)
+    if not Refs.Others then Refs.Others = Gc.othersObj() end
     Gc.harvestActions()
     return Refs.World ~= nil
 end
@@ -4860,6 +4985,8 @@ end
 
 local function findTreeRefs()
     Refs.Trees, Refs.TreeMode, Refs.TreeP = nil, nil, nil
+    -- 0) GrowCity: registrasi TreeRenderer game (GC v1.0.11)
+    if Gc.findTrees() then return true end
     -- 1) cara utama (game v1159+): ikuti fungsi World.tileChanged -> fungsi simpan pohon.
     --    Tetap jalan walau world belum punya pohon (tabel kosong).
     local okS, foundS = pcall(function() return Auto.findTreesStruct and Auto.findTreesStruct() end)
@@ -8917,7 +9044,7 @@ BootMark("F: mau bikin window")
 local Window = I18N.wrap(WindUI:CreateWindow({
     Title = "GrowCity",
     Icon = "sprout",
-    Author = "GC v1.0.10 | Tester",
+    Author = "GC v1.0.11 | Tester",
     Folder = "KzoyzCity",
     Size = UDim2.fromOffset(640, 380),
     Theme = "Dark",

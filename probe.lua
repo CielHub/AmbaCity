@@ -1,8 +1,10 @@
--- GROWCITY PROBE v16: bedah data pohon (TreeRenderer) + pemain (playersInWorld).
+-- GROWCITY PROBE v17: bedah data pohon (TreeRenderer) + pemain (playersInWorld).
 -- Jalanin di world yang ADA pohonnya. Panel + print + setclipboard.
+-- v17: tes instans dilonggarkan + jalur cadangan upvalue tryUse (jalur yang
+-- terbukti di probe v7) kalau scan getgc langsung meleset.
 local out = {}
 local function add(s) out[#out + 1] = tostring(s) end
-add("== GROWCITY PROBE v16 ==")
+add("== GROWCITY PROBE v17 ==")
 
 local Players = game:GetService("Players")
 local LP = Players.LocalPlayer
@@ -65,17 +67,51 @@ if getgc then
 end
 add("getgc: " .. #all .. " objek")
 
--- 1) instans TreeRenderer: tabel ber-field trees + container + visuals
+-- 1) instans TreeRenderer: tabel ber-field trees + salah satu throws/visuals/container
+local function isTrInst(v)
+    return type(v) == "table" and type(rawget(v, "trees")) == "table"
+        and (rawget(v, "throws") ~= nil or rawget(v, "visuals") ~= nil or rawget(v, "container") ~= nil)
+end
+local function isWorldT(v)
+    return type(v) == "table" and type(rawget(v, "fg")) == "table" and type(rawget(v, "bg")) == "table"
+        and type(rawget(v, "w")) == "number" and type(rawget(v, "h")) == "number"
+end
 local trInst, world
 for _, v in ipairs(all) do
     if type(v) == "table" then
-        if not trInst and type(rawget(v, "trees")) == "table" and rawget(v, "container") ~= nil and rawget(v, "visuals") ~= nil then
-            trInst = v
+        if not trInst and isTrInst(v) then trInst = v end
+        if not world and isWorldT(v) then world = v end
+    end
+end
+-- jalur cadangan: upvalue tryUse (terbukti di probe v7)
+if (not trInst or not world) and getupvalues then
+    local tryUseFn
+    for _, v in ipairs(all) do
+        if type(v) == "function" then
+            local skip = false
+            if isexecutorclosure then
+                local okE, isE = pcall(isexecutorclosure, v)
+                if okE and isE then skip = true end
+            end
+            if not skip then
+                local okN, nm = pcall(debug.info, v, "n")
+                if okN and nm == "tryUse" then tryUseFn = v break end
+            end
         end
-        if not world and type(rawget(v, "fg")) == "table" and type(rawget(v, "bg")) == "table"
-            and type(rawget(v, "w")) == "number" and type(rawget(v, "h")) == "number" then
-            world = v
+    end
+    if tryUseFn then
+        local okU, ups = pcall(getupvalues, tryUseFn)
+        if okU and type(ups) == "table" then
+            for _, u in pairs(ups) do
+                if type(u) == "table" then
+                    if not trInst and isTrInst(u) then trInst = u end
+                    if not world and isWorldT(u) then world = u end
+                end
+            end
         end
+        add("jalur tryUse: dipakai, instans=" .. tostring(trInst ~= nil) .. " world=" .. tostring(world ~= nil))
+    else
+        add("jalur tryUse: tryUse tidak ketemu")
     end
 end
 
@@ -182,5 +218,5 @@ for uid, a in pairs(others) do
 end
 add("aktor pemain lain: " .. nOth .. " userId unik")
 
-add("== PROBE v16 SELESAI ==")
+add("== PROBE v17 SELESAI ==")
 show()

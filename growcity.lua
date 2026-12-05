@@ -1496,12 +1496,18 @@ function Gc.SetTile(layer, x, y, id)
     if id == 0 then return true end -- GC: tile dikosongkan lewat pukulan (tryBreak), bukan tryPlace
     local it = ItemDB[id]
     local isSeed = it and it.kind == "seed"
-    -- Seleksi GrowCity (GC v1.0.13, probe v22): satu-satunya cara yang
+    -- Seleksi GrowCity (GC v1.0.14, probe v22): satu-satunya cara yang
     -- terbukti menyetel item aktif game = TAP BENERAN pada tombol cell
-    -- itemnya. Menulis backpack.index/cur/target langsung TIDAK bekerja
-    -- (probe v22 percobaan 0-2 gagal; percobaan 3 tap berhasil).
+    -- itemnya. Menulis backpack.index/cur/target langsung TIDAK bekerja.
+    -- Tap dicoba sekali per item per backpack (Gc.TappedFor), lalu tanam
+    -- DILANJUTKAN walau bacaan cur/target belum berubah: update field itu
+    -- bisa telat (sinkron backpack antri), sedangkan tap-nya sendiri
+    -- terbukti menyetel item aktif — dan kompensasi potong dobel di bawah
+    -- bikin percobaan yang tetap gagal pun tidak memakan seed (v1.0.13
+    -- menggagalkan semua tanam gara-gara verifikasi kaku ini).
     local bp = Gc.Backpack
-    local selOk = bp and (rawget(bp, "cur") == id or rawget(bp, "target") == id)
+    local selOk = bp and Gc.TappedFor == id and Gc.TappedBp == bp
+        and (rawget(bp, "cur") == id or rawget(bp, "target") == id)
     if not selOk and bp and type(rawget(bp, "cells")) == "table" then
         local btn
         for _, c in pairs(rawget(bp, "cells")) do
@@ -1529,15 +1535,19 @@ function Gc.SetTile(layer, x, y, id)
                     vim:SendMouseButtonEvent(cx, cy, 0, false, game, 0)
                 end)
             end
-            task.wait(0.15)
-            selOk = rawget(bp, "cur") == id or rawget(bp, "target") == id
+            Gc.TappedFor, Gc.TappedBp = id, bp
+            for _ = 1, 6 do
+                if rawget(bp, "cur") == id or rawget(bp, "target") == id then break end
+                task.wait(0.1)
+            end
+            selOk = true
         end
     end
     if not selOk and isSeed then
-        -- Seed WAJIB terverifikasi terpilih dulu; gagal = batalkan lewat
+        -- Seed yang tombol cell-nya saja tidak ketemu = batalkan lewat
         -- error supaya sendSetTile gagal dan seed tidak terpotong buat
         -- tanam yang tidak terjadi (bug seed hilang v1.0.11).
-        error("GC: seed " .. tostring(id) .. " gagal dipilih di quickbar")
+        error("GC: seed " .. tostring(id) .. " tidak ada di quickbar")
     end
     local fn = isSeed and Gc.Plant or Gc.Place
     if not fn then error("fungsi place GrowCity tidak ketemu") end
@@ -9090,7 +9100,7 @@ BootMark("F: mau bikin window")
 local Window = I18N.wrap(WindUI:CreateWindow({
     Title = "GrowCity",
     Icon = "sprout",
-    Author = "GC v1.0.13 | Tester",
+    Author = "GC v1.0.14 | Tester",
     Folder = "KzoyzCity",
     Size = UDim2.fromOffset(640, 380),
     Theme = "Dark",

@@ -1,19 +1,21 @@
--- GrowCity Probe v10 -- buru PENULIS input gerak:
--- 1) Scan konstanta semua fungsi game: siapa yang menyentuh field
---    "movingX" / "jumpEvent" / "worldMoveVector" / "isJumping"
---    (akses field di Luau selalu meninggalkan nama field sebagai konstanta)
--- 2) Bedah tabel state klien GameClient (dari upvalue tryUse): semua kunci
---    + sub-tabel yang berbau input/gerak + field yang memegang aktor
--- 3) Upvalue + konstanta onItemSelected (buat jalur seleksi item)
--- Jalanin SAAT di dalam world. Hasil: panel + otomatis disalin ke clipboard.
+-- GrowCity Probe v11 -- bedah characterMove + TES GERAK LIVE jilid 2:
+-- 1) Upvalue + konstanta characterMove & jump (fungsi gerak GameClient)
+-- 2) Temukan controlData ASLI GrowCity dari upvalue characterMove
+--    (tabel berisi worldMoveVector + isJumping, BUKAN milik Roblox)
+-- 3) Siapa lagi yang memegang controlData itu (para penulis input)
+-- 4) motionState milik state klien: upvalue-nya = tabel state gerak live?
+-- 5) TES GERAK LIVE: tulis vektor kanan ke controlData GrowCity 3 detik,
+--    ukur dx, kembalikan ke nol. Berdiri di tempat lapang & aman!
+-- Hasil: panel + otomatis disalin ke clipboard.
 
 local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
 local LocalPlayer = Players.LocalPlayer
 local PlayerGui = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
 
 local lines = {}
 local function add(s) table.insert(lines, tostring(s)) end
-add("== GROWCITY PROBE v10 ==")
+add("== GROWCITY PROBE v11 ==")
 
 local function keyDump(t, cap)
     if type(t) ~= "table" then return "(" .. type(t) .. ")" end
@@ -22,7 +24,7 @@ local function keyDump(t, cap)
     table.sort(ks, function(a, b) return tostring(a) < tostring(b) end)
     local parts = {}
     for i, k in ipairs(ks) do
-        if i > (cap or 30) then table.insert(parts, "...(" .. #ks .. ")") break end
+        if i > (cap or 24) then table.insert(parts, "...") break end
         local v = rawget(t, k)
         local tv = type(v)
         if tv == "table" then
@@ -31,7 +33,7 @@ local function keyDump(t, cap)
             table.insert(parts, tostring(k) .. "=tbl(" .. n .. ")")
         elseif tv == "number" or tv == "string" or tv == "boolean" then
             local s = tostring(v)
-            if #s > 14 then s = s:sub(1, 14) .. "~" end
+            if #s > 16 then s = s:sub(1, 16) .. "~" end
             table.insert(parts, tostring(k) .. "=" .. s)
         else
             table.insert(parts, tostring(k) .. "=" .. tv)
@@ -45,123 +47,200 @@ local function fnName(fn)
     return (ok and info ~= "" and info) or "?"
 end
 
-local WATCH = { movingX = true, jumpEvent = true, worldMoveVector = true, isJumping = true }
-local INTEREST = { jump = true, left = true, right = true, down = true, move = true,
-    dir = true, input = true, key = true, press = true, axis = true, stick = true, touch = true }
-
-if not getgc then
-    add("getgc: TIDAK ADA")
-else
-    local okG, all = pcall(getgc, true)
-    if not okG or type(all) ~= "table" then all = {} end
-    add("getgc: " .. #all .. " objek")
-
-    local tryUse, onItemSelected
-    local hits = {}
-    for _, v in ipairs(all) do
-        if type(v) == "function" then
-            local skip = false
-            if isexecutorclosure then
-                local okE, isE = pcall(isexecutorclosure, v)
-                if okE and isE then skip = true end
-            end
-            if not skip then
-                local nm = fnName(v)
-                if nm == "tryUse" and not tryUse then tryUse = v end
-                if nm == "onItemSelected" and not onItemSelected then onItemSelected = v end
-                if getconstants then
-                    local okC, cs = pcall(getconstants, v)
-                    if okC and type(cs) == "table" then
-                        local found = {}
-                        for _, c in ipairs(cs) do
-                            if type(c) == "string" and WATCH[c] then found[c] = true end
-                        end
-                        local nf = 0
-                        for _ in pairs(found) do nf = nf + 1 end
-                        if nf > 0 and #hits < 14 then
-                            local tags, extra = {}, {}
-                            for f in pairs(found) do table.insert(tags, f) end
-                            for _, c in ipairs(cs) do
-                                if type(c) == "string" and INTEREST[c:lower()] then
-                                    table.insert(extra, c)
-                                end
-                            end
-                            table.insert(hits, "FN " .. nm .. " [" .. table.concat(tags, "+") .. "]"
-                                .. (#extra > 0 and (" extra: " .. table.concat(extra, ",")) or ""))
-                        end
-                    end
-                end
-            end
-        end
+local function vecStr(v)
+    if v == nil then return "nil" end
+    local t = typeof(v)
+    if t == "vector" or t == "Vector3" then
+        return t .. "(" .. tostring(v.X) .. "," .. tostring(v.Y) .. "," .. tostring(v.Z) .. ")"
     end
-    add("-- fungsi penyentuh field input --")
-    if #hits == 0 then add("(tidak ada)") end
-    for _, h in ipairs(hits) do add(h) end
+    return t .. " " .. tostring(v)
+end
 
-    -- bedah state klien dari upvalue tryUse
-    if tryUse and getupvalues then
-        local okU, ups = pcall(getupvalues, tryUse)
+local function dumpFn(label, fn)
+    add("FN " .. label .. ":")
+    if getupvalues then
+        local okU, ups = pcall(getupvalues, fn)
         if okU and type(ups) == "table" then
+            local parts = {}
             for name, u in pairs(ups) do
-                if type(u) == "table" and rawget(u, "MobileUI") ~= nil then
-                    add("STATE KLIEN (up " .. tostring(name) .. "): " .. keyDump(u, 90))
-                    for k, sub in pairs(u) do
-                        if type(sub) == "table" then
-                            if rawget(sub, "userId") == LocalPlayer.UserId then
-                                add("  field " .. tostring(k) .. " = AKTOR")
-                            else
-                                local lk = tostring(k):lower()
-                                if lk:find("input") or lk:find("move") or lk:find("key")
-                                    or lk:find("touch") or lk:find("ctrl") or lk:find("joy") then
-                                    add("  sub " .. tostring(k) .. ": " .. keyDump(sub, 24))
-                                end
-                            end
-                        end
-                    end
+                local tu = type(u)
+                if tu == "table" then
+                    local tag = ""
+                    if type(rawget(u, "fg")) == "table" then tag = " <WORLD>" end
+                    if rawget(u, "userId") == LocalPlayer.UserId then tag = " <AKTOR>" end
+                    if rawget(u, "worldMoveVector") ~= nil then tag = " <CONTROL-GC>" end
+                    if rawget(u, "pressed") ~= nil then tag = " <MOTION>" end
+                    table.insert(parts, tostring(name) .. "=tbl{" .. keyDump(u, 12) .. "}" .. tag)
+                elseif tu == "function" then
+                    table.insert(parts, tostring(name) .. "=fn(" .. fnName(u) .. ")")
+                elseif tu == "Instance" then
+                    table.insert(parts, tostring(name) .. "=Inst(" .. u.Name .. ")")
+                else
+                    table.insert(parts, tostring(name) .. "=" .. tu)
                 end
             end
+            table.sort(parts)
+            for _, p in ipairs(parts) do add("    up " .. p) end
         end
     end
-
-    -- onItemSelected
-    if onItemSelected then
-        add("onItemSelected ketemu")
-        if getupvalues then
-            local okU, ups = pcall(getupvalues, onItemSelected)
-            if okU and type(ups) == "table" then
-                for name, u in pairs(ups) do
-                    local tu = type(u)
-                    if tu == "table" then
-                        add("  up " .. tostring(name) .. "=tbl{" .. keyDump(u, 10) .. "}")
-                    elseif tu == "function" then
-                        add("  up " .. tostring(name) .. "=fn(" .. fnName(u) .. ")")
-                    else
-                        add("  up " .. tostring(name) .. "=" .. tu .. " " .. tostring(u))
-                    end
-                end
+    if getconstants then
+        local okC, cs = pcall(getconstants, fn)
+        if okC and type(cs) == "table" then
+            local strs = {}
+            for _, c in ipairs(cs) do
+                if type(c) == "string" and #c <= 36 then table.insert(strs, c) end
             end
+            if #strs > 0 then add("    konstanta: " .. table.concat(strs, " | ")) end
         end
-        if getconstants then
-            local okC, cs = pcall(getconstants, onItemSelected)
-            if okC and type(cs) == "table" then
-                local strs = {}
-                for _, c in ipairs(cs) do
-                    if type(c) == "string" and #c <= 32 then table.insert(strs, c) end
-                end
-                if #strs > 0 then add("  konstanta: " .. table.concat(strs, " | ")) end
-            end
-        end
-    else
-        add("onItemSelected: tidak ketemu by name")
     end
 end
 
--- ---------- keluaran ----------
-for _, s in ipairs(lines) do print(s) end
-pcall(function()
-    local f = setclipboard or toclipboard
-    if type(f) == "function" then f(table.concat(lines, "\n")) end
-end)
+local actor, characterMove, jumpFn, tryUseFn
+local gcControl
+if getgc then
+    local okG, all = pcall(getgc, true)
+    if okG and type(all) == "table" then
+        add("getgc: " .. #all .. " objek")
+        for _, v in ipairs(all) do
+            if type(v) == "table" and rawget(v, "userId") == LocalPlayer.UserId
+                and type(rawget(v, "api")) == "table" and type(rawget(v, "x")) == "number" then
+                actor = v
+            end
+            if type(v) == "function" then
+                local skip = false
+                if isexecutorclosure then
+                    local okE, isE = pcall(isexecutorclosure, v)
+                    if okE and isE then skip = true end
+                end
+                if not skip then
+                    local nm = fnName(v)
+                    if nm == "characterMove" and not characterMove then characterMove = v end
+                    if nm == "jump" and not jumpFn then jumpFn = v end
+                    if nm == "tryUse" and not tryUseFn then tryUseFn = v end
+                end
+            end
+        end
+
+        if characterMove then
+            dumpFn("characterMove", characterMove)
+            -- ambil controlData GrowCity dari upvalue-nya
+            if getupvalues then
+                local okU, ups = pcall(getupvalues, characterMove)
+                if okU and type(ups) == "table" then
+                    for _, u in pairs(ups) do
+                        if type(u) == "table" and rawget(u, "worldMoveVector") ~= nil
+                            and rawget(u, "isJumping") ~= nil then
+                            gcControl = u
+                        end
+                    end
+                end
+            end
+        else
+            add("characterMove: TIDAK KETEMU")
+        end
+        if jumpFn then dumpFn("jump", jumpFn) end
+
+        if gcControl then
+            add("controlData GrowCity: " .. keyDump(gcControl, 16)
+                .. " | worldMoveVector=" .. vecStr(gcControl.worldMoveVector))
+            -- siapa lagi yang memegangnya
+            local holders = {}
+            for _, v in ipairs(all) do
+                if type(v) == "function" and #holders < 6 and getupvalues then
+                    local skip = false
+                    if isexecutorclosure then
+                        local okE, isE = pcall(isexecutorclosure, v)
+                        if okE and isE then skip = true end
+                    end
+                    if not skip then
+                        local okU, ups = pcall(getupvalues, v)
+                        if okU and type(ups) == "table" then
+                            for _, u in pairs(ups) do
+                                if u == gcControl then
+                                    table.insert(holders, fnName(v))
+                                    break
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+            add("pemegang controlData GC: " .. table.concat(holders, ", "))
+        else
+            add("controlData GrowCity: tidak ketemu di upvalue characterMove")
+        end
+
+        -- motionState dari state klien
+        if tryUseFn and getupvalues then
+            local okU, ups = pcall(getupvalues, tryUseFn)
+            if okU and type(ups) == "table" then
+                for _, u in pairs(ups) do
+                    if type(u) == "table" and rawget(u, "MobileUI") ~= nil then
+                        local ms = rawget(u, "motionState")
+                        if type(ms) == "function" then
+                            add("state.motionState adalah fungsi; upvalue-nya:")
+                            local okM, mups = pcall(getupvalues, ms)
+                            if okM and type(mups) == "table" then
+                                for name, mu in pairs(mups) do
+                                    if type(mu) == "table" then
+                                        add("    up " .. tostring(name) .. "=tbl{" .. keyDump(mu, 20) .. "}")
+                                    else
+                                        add("    up " .. tostring(name) .. "=" .. type(mu))
+                                    end
+                                end
+                            end
+                        elseif type(ms) == "table" then
+                            add("state.motionState tabel: " .. keyDump(ms, 24))
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- TES GERAK LIVE pada controlData GrowCity
+local function flush()
+    for _, s in ipairs(lines) do print(s) end
+    pcall(function()
+        local f = setclipboard or toclipboard
+        if type(f) == "function" then f(table.concat(lines, "\n")) end
+    end)
+end
+
+if actor and gcControl then
+    add("TES GERAK GC mulai — lepas kontrol 3 detik...")
+    flush()
+    local x0 = actor.x
+    local cur = gcControl.worldMoveVector
+    local tv = typeof(cur)
+    local okT = pcall(function()
+        local t0 = os.clock()
+        while os.clock() - t0 < 3 do
+            if tv == "vector" then
+                gcControl.worldMoveVector = vector.create(1, 0, 0)
+            elseif tv == "Vector3" then
+                gcControl.worldMoveVector = Vector3.new(1, 0, 0)
+            elseif type(cur) == "table" then
+                cur.x = 1
+            end
+            RunService.Heartbeat:Wait()
+        end
+        if tv == "vector" then
+            gcControl.worldMoveVector = vector.create(0, 0, 0)
+        elseif tv == "Vector3" then
+            gcControl.worldMoveVector = Vector3.new(0, 0, 0)
+        elseif type(cur) == "table" then
+            cur.x = 0
+        end
+    end)
+    add("TES GC: tipe=" .. tv .. " ok=" .. tostring(okT)
+        .. " dx=" .. string.format("%.2f", actor.x - x0))
+else
+    add("TES GERAK GC batal (aktor/controlData GC tidak lengkap)")
+end
+
+flush()
 if PlayerGui then
     pcall(function()
         local old = PlayerGui:FindFirstChild("GrowCityProbe")

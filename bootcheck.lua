@@ -1,7 +1,7 @@
 -- GROWCITY BOOTCHECK: unduh + compile + jalankan growcity.lua, lapor apa adanya.
 -- Panel dibangun DULUAN; semua hasil tampil di panel + print + setclipboard.
 local URL = "https://raw.githubusercontent.com/CielHub/AmbaCity/main/growcity.lua"
-local EXPECT = 532149 -- ukuran sehat GC v1.0.9
+local EXPECT = 532577 -- ukuran sehat GC v1.0.10
 local lines = {}
 local function add(s) table.insert(lines, tostring(s)) end
 add("== GROWCITY BOOTCHECK ==")
@@ -45,8 +45,8 @@ end
 local ok1, body1 = fetch(URL)
 add("unduh polos : " .. (ok1 and ("OK, " .. #body1 .. " byte") or ("GAGAL: " .. tostring(body1):sub(1, 120))))
 if ok1 then add("  awal isi: " .. tostring(body1):sub(1, 60):gsub("\n", " ")) end
-local ok2, body2 = fetch(URL .. "?v=109")
-add("unduh ?v=109: " .. (ok2 and ("OK, " .. #body2 .. " byte") or ("GAGAL: " .. tostring(body2):sub(1, 120))))
+local ok2, body2 = fetch(URL .. "?v=110")
+add("unduh ?v=110: " .. (ok2 and ("OK, " .. #body2 .. " byte") or ("GAGAL: " .. tostring(body2):sub(1, 120))))
 if ok2 then add("  awal isi: " .. tostring(body2):sub(1, 60):gsub("\n", " ")) end
 
 local body = (ok2 and body2) or (ok1 and body1)
@@ -63,7 +63,7 @@ end
 local fn, cerr = loadstring(body)
 add("compile: " .. (fn and "OK" or ("GAGAL: " .. tostring(cerr):sub(1, 160))))
 if not fn then
-    add("KESIMPULAN: file keunduh rusak/tidak lengkap, loadstring menolak.")
+    add("KESIMPULAN: compile DITOLAK executor — baca pesan compile di atas (bukan soal unduhan).")
     show()
     return
 end

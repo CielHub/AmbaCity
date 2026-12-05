@@ -80,16 +80,16 @@ local SetTileRemote = WorldRemotes:FindFirstChild("SetTile")
 
 -- GC v1.0.9: require dibungkus pcall — kalau modul game error pas load
 -- pertama (mis. habis relog), errornya tampil di label boot, bukan mati diam.
-local okItemDB, ItemDB = pcall(require, Shared:FindFirstChild("ItemDB"))
-if not okItemDB then
-    BootMark("A GAGAL ItemDB: " .. tostring(ItemDB):sub(1, 80))
-    error(ItemDB)
-end
-local okInvMod, InventoryModule = pcall(require, Shared:FindFirstChild("Inventory"))
-if not okInvMod then
-    BootMark("A GAGAL Inventory: " .. tostring(InventoryModule):sub(1, 80))
-    error(InventoryModule)
-end
+local ItemDB = (function()
+    local ok, m = pcall(require, Shared:FindFirstChild("ItemDB"))
+    if not ok then BootMark("A GAGAL ItemDB: " .. tostring(m):sub(1, 80)) error(m) end
+    return m
+end)()
+local InventoryModule = (function()
+    local ok, m = pcall(require, Shared:FindFirstChild("Inventory"))
+    if not ok then BootMark("A GAGAL Inventory: " .. tostring(m):sub(1, 80)) error(m) end
+    return m
+end)()
 -- GrowCity TIDAK punya Shared.Net: dot-index "Shared.Net" melempar error
 -- SEBELUM pcall sempat jalan (argumen dievaluasi lebih dulu), jadi script
 -- mati tepat di baris ini sebelum label boot pertama (GC v1.0.3).
@@ -1481,34 +1481,40 @@ end
 
 -- GrowCity: fungsi aksi asli game (tryBreak/tryPlant/tryPlace) adalah closure
 -- di LocalScript GameClient; dipanen dari upvalue fungsi tryUse (GC v1.0.6).
-local GcBreak, GcPlant, GcPlace, GcBackpack = nil, nil, nil, nil
-local SavedInv = nil -- instans Inventory terakhir yang ketemu (menetap antar world)
+-- GC v1.0.10: SEMUA state adapter GrowCity tinggal di SATU local (tabel Gc).
+-- Chunk utama script ini mepet batas 200 local register milik compiler
+-- executor: v1.0.8+ gagal compile di Delta ("Out of local registers ...
+-- Rejoin, exceeded limit 200") gara-gara tambahan local lepas versi-versi
+-- sebelumnya. JANGAN tambah local lepas di level chunk — pakai tabel ini.
+local Gc = {}
+-- Gc.Break / Gc.Plant / Gc.Place / Gc.Backpack: hasil panen aksi game
+-- Gc.SavedInv: instans Inventory terakhir yang ketemu (menetap antar world)
 
 -- Refs.SetTile versi GrowCity: game menaruh item yang sedang terseleksi,
 -- jadi pilih dulu di quickbar; seed ditanam pakai tryPlant.
-local function GcSetTile(layer, x, y, id)
-    if GcBackpack then
-        local sel = rawget(GcBackpack, "onItemSelected")
+function Gc.SetTile(layer, x, y, id)
+    if Gc.Backpack then
+        local sel = rawget(Gc.Backpack, "onItemSelected")
         if type(sel) == "function" then
-            if not pcall(sel, GcBackpack, id) then pcall(sel, id) end
+            if not pcall(sel, Gc.Backpack, id) then pcall(sel, id) end
         end
     end
     local it = ItemDB[id]
-    if it and it.kind == "seed" and GcPlant then return GcPlant(x, y) end
-    if GcPlace then return GcPlace(x, y) end
-    if GcPlant then return GcPlant(x, y) end
+    if it and it.kind == "seed" and Gc.Plant then return Gc.Plant(x, y) end
+    if Gc.Place then return Gc.Place(x, y) end
+    if Gc.Plant then return Gc.Plant(x, y) end
     error("fungsi place GrowCity tidak ketemu")
 end
 
-local function gcApplyActions()
-    if GcBreak and not Refs.Punch then Refs.Punch = GcBreak end
-    if (GcPlace or GcPlant) and not Refs.SetTile then Refs.SetTile = GcSetTile end
+function Gc.applyActions()
+    if Gc.Break and not Refs.Punch then Refs.Punch = Gc.Break end
+    if (Gc.Place or Gc.Plant) and not Refs.SetTile then Refs.SetTile = Gc.SetTile end
 end
 
-local function gcHarvestActions()
+function Gc.harvestActions()
     -- fungsi aksi game menetap antar world: kalau sudah pernah dipanen,
     -- cukup pasang lagi — scan ulang bisa kelewat timing (GC v1.0.7)
-    if GcBreak or GcPlace or GcPlant then gcApplyActions() return end
+    if Gc.Break or Gc.Place or Gc.Plant then Gc.applyActions() return end
     if not getgc or not getupvalues then return end
     local okG, all = pcall(getgc, true)
     if not okG or type(all) ~= "table" then return end
@@ -1533,15 +1539,15 @@ local function gcHarvestActions()
         if type(u) == "function" then
             local okN, nm = pcall(debug.info, u, "n")
             if okN then
-                if nm == "tryBreak" then GcBreak = u
-                elseif nm == "tryPlant" then GcPlant = u
-                elseif nm == "tryPlace" then GcPlace = u end
+                if nm == "tryBreak" then Gc.Break = u
+                elseif nm == "tryPlant" then Gc.Plant = u
+                elseif nm == "tryPlace" then Gc.Place = u end
             end
         elseif type(u) == "table" and type(rawget(u, "onItemSelected")) == "function" then
-            GcBackpack = u
+            Gc.Backpack = u
         end
     end
-    gcApplyActions()
+    Gc.applyActions()
 end
 
 local function findRefs()
@@ -1646,9 +1652,9 @@ local function findRefs()
     end
     -- GrowCity: instans Inventory menetap antar world; kalau scan kali ini
     -- kelewat (timing), pakai instans yang pernah ketemu (GC v1.0.7)
-    if Refs.Inv then SavedInv = Refs.Inv
-    elseif SavedInv then Refs.Inv = SavedInv end
-    gcHarvestActions()
+    if Refs.Inv then Gc.SavedInv = Refs.Inv
+    elseif Gc.SavedInv then Refs.Inv = Gc.SavedInv end
+    Gc.harvestActions()
     return Refs.World ~= nil
 end
 
@@ -8911,7 +8917,7 @@ BootMark("F: mau bikin window")
 local Window = I18N.wrap(WindUI:CreateWindow({
     Title = "GrowCity",
     Icon = "sprout",
-    Author = "GC v1.0.9 | Tester",
+    Author = "GC v1.0.10 | Tester",
     Folder = "KzoyzCity",
     Size = UDim2.fromOffset(640, 380),
     Theme = "Dark",

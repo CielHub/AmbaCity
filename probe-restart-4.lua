@@ -81,7 +81,11 @@ do
     end
 end
 
+-- cache: cari sekali, pakai berkali-kali. getgc isinya ~172rb objek; kalau
+-- readPos() nge-scan ulang tiap kali dipanggil (belasan kali selama tes),
+-- Delta di HP bakal nge-freeze lama. Jadi instans & fungsi dicari sekali.
 local function findTileInstance()
+    if P.tileInst then return P.tileInst end
     if not (P.gc and P.tileClass) then return nil end
     local fallback = nil
     for _, o in ipairs(P.gc) do
@@ -89,13 +93,33 @@ local function findTileInstance()
             local mt = getmetatable(o)
             if type(mt) == "table" and (mt == P.tileClass or mt.__index == P.tileClass) then
                 if type(o.localX) == "number" and type(o.localY) == "number" then
+                    P.tileInst = o
                     return o
                 end
                 if not fallback and type(o.lastLocalX) == "number" then fallback = o end
             end
         end
     end
+    P.tileInst = fallback
     return fallback
+end
+
+local function findTryUse()
+    if P.tryUseFn then return P.tryUseFn end
+    if not P.gc then return nil end
+    for _, o in ipairs(P.gc) do
+        if type(o) == "function" then
+            local okS, src = pcall(debug.info, o, "s")
+            if okS and type(src) == "string" and src:find("GameClient", 1, true) then
+                local okN, nm = pcall(debug.info, o, "n")
+                if okN and nm == "tryUse" then
+                    P.tryUseFn = o
+                    return o
+                end
+            end
+        end
+    end
+    return nil
 end
 
 local function readPos()
@@ -106,37 +130,42 @@ local function readPos()
         x1 = (type(inst.localX) == "number") and inst.localX or inst.lastLocalX
         y1 = (type(inst.localY) == "number") and inst.localY or inst.lastLocalY
     end
-    -- meter 2: upvalue posisi tryUse (dibaca ulang tiap kali)
+    -- meter 2: upvalue posisi tryUse (fungsi dicari sekali, upvalue dibaca
+    -- ulang tiap kali karena nilainya berubah saat karakter bergerak).
+    -- Posisi = dua angka BERURUTAN di upvalue (#17/#18 di RESTART-3).
+    -- JANGAN diurutkan nilainya: kalau di-sort, 35.999 akan dipasangkan
+    -- dengan 31.67 (upvalue lain), bukan 41.198 — x jadi salah.
     local x2, y2 = nil, nil
-    if P.gc then
-        for _, o in ipairs(P.gc) do
-            if type(o) == "function" then
-                local okS, src = pcall(debug.info, o, "s")
-                if okS and type(src) == "string" and src:find("GameClient", 1, true) then
-                    local okN, nm = pcall(debug.info, o, "n")
-                    if okN and nm == "tryUse" then
-                        local okU, ups = pcall(debug.getupvalues, o)
-                        if okU and type(ups) == "table" then
-                            -- cari pasangan angka yang dekat dengan meter 1 / masuk akal:
-                            -- pola dari RESTART-3: dua angka berurutan = posX, posY
-                            local nums = {}
-                            local idxs = {}
-                            for k in pairs(ups) do idxs[#idxs + 1] = k end
-                            table.sort(idxs, function(a, b) return (tonumber(a) or 0) < (tonumber(b) or 0) end)
-                            for _, k in ipairs(idxs) do
-                                if type(ups[k]) == "number" then nums[#nums + 1] = ups[k] end
-                            end
-                            -- posY di GrowCity permukaan = ~35.999; cari angka ~36 didahului angka lain
-                            for i = 2, #nums do
-                                if math.abs(nums[i] - 35.999) < 1.5 then
-                                    x2, y2 = nums[i - 1], nums[i]
-                                    break
-                                end
-                            end
-                        end
+    local tryUse = findTryUse()
+    if tryUse then
+        local okU, ups = pcall(debug.getupvalues, tryUse)
+        if okU and type(ups) == "table" then
+            local idxs = {}
+            for k in pairs(ups) do idxs[#idxs + 1] = k end
+            table.sort(idxs, function(a, b) return (tonumber(a) or 0) < (tonumber(b) or 0) end)
+            for _, k in ipairs(idxs) do
+                local nk = (type(k) == "number") and (k + 1) or nil
+                local a, b = ups[k], nk and ups[nk] or nil
+                if type(a) == "number" and type(b) == "number" then
+                    if x1 and y1 and math.abs(a - x1) < 0.6 and math.abs(b - y1) < 0.6 then
+                        x2, y2 = a, b
                         break
                     end
                 end
+            end
+            -- cadangan kalau meter 1 kosong: pasangan berurutan yang nilai
+            -- keduanya paling dekat permukaan (SurfaceY=36 di BELUGA)
+            if not x2 then
+                local best = nil
+                for _, k in ipairs(idxs) do
+                    local nk = (type(k) == "number") and (k + 1) or nil
+                    local a, b = ups[k], nk and ups[nk] or nil
+                    if type(a) == "number" and type(b) == "number" and b > 20 and b < 50 and a >= 0 and a <= 100 then
+                        local d = math.abs(b - 36)
+                        if not best or d < best.d then best = { a = a, b = b, d = d } end
+                    end
+                end
+                if best then x2, y2 = best.a, best.b end
             end
         end
     end

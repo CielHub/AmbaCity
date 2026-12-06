@@ -1,25 +1,28 @@
--- GrowCity v0.1.0 (Jalur Restart) — INTI RINGAN
--- Ditulis dari nol di atas API yang TERBUKTI lewat Probe RESTART-1..11:
---   * Refs hidup dicari via getgc: world (fg/bg 100x60), inventory,
---     instans Quickbar/TileRenderer/TreeRenderer/DropRenderer.
+-- GrowCity v0.2.0 (Jalur Restart) — INTI + KULIT WINDUI GAYA k.lua
+-- Mesinnya sama persis dengan v0.1.0 yang TERBUKTI di dalam game
+-- (Probe RESTART-1..11 + tes panel v0.1.0):
+--   * Refs hidup via getgc: world (fg/bg 100x60), inventory, instans
+--     Quickbar/TileRenderer/TreeRenderer/DropRenderer.
 --   * Fungsi aksi dipanen dari upvalue tryUse: tryBreak/tryPlant/tryPlace.
---   * Koordinat aksi 1-BASED: pukul/tanam/taruh tile tabel (tx,ty) =
---     panggil (tx+1, ty+1). Baca grid 0-based: fg[y+1][x+1].
---   * Tile pemain = floor(posisi - 0.5). Posisi dari TileRenderer.
+--   * Koordinat aksi 1-BASED: tile tabel (tx,ty) dipanggil (tx+1, ty+1).
+--     Baca grid 0-based: fg[y+1][x+1]. Tile pemain = floor(posisi - 0.5).
 --   * Seleksi item: qb:step(1) putar index 1..4 + gerbang qb:selectedId().
 --   * Gerak: VirtualInputManager SendKeyEvent (A/D/W/S/Space).
--- Isi v0.1: boot + penemu refs (+watchdog rescan) + panel status hidup
--- + API GrowCity (pos/tile/select/break/plant/place/gerak) di getgenv.
--- BELUM ada fitur farming — itu dibangun di atas inti ini.
--- Folder config in-game proyek ini: KzoyzCity (dipakai mulai versi
--- yang menyimpan config; v0.1 belum menyimpan apa pun).
+-- Yang BARU di v0.2.0: tampilan WindUI seperti AmbaHub/k.lua (window,
+-- grup sidebar, tab, paragraf status, tombol, slider) — Tab Status
+-- (data hidup), Tab Tes Aksi (break/tanam/taruh tile kanan via API),
+-- Tab Setelan (2 slider yang benar-benar terhubung ke mesin).
+-- Kalau WindUI gagal dimuat, script jatuh ke panel polos v0.1 (fallback).
+-- Folder config in-game proyek ini: KzoyzCity.
 
 local Gc = {}
-Gc.version = "0.1.0"
+Gc.version = "0.2.0"
 Gc.alive = true
 Gc.refs = {}
 Gc.api = {}
 Gc.log = {}
+Gc.cfg = { punchExtraMs = 80, actionWaitMs = 800 }
+Gc.ui = {}
 
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
@@ -33,114 +36,6 @@ local function logLine(s)
     if #Gc.log > 30 then table.remove(Gc.log, 1) end
     print("[GrowCity] " .. s)
     if Gc._setLog then pcall(Gc._setLog, s) end
-end
-
---------------------------------------------------------------------
--- PANEL STATUS
---------------------------------------------------------------------
-local gui, statusLabel, logLabel
-local function buildPanel()
-    local parent = nil
-    if type(gethui) == "function" then pcall(function() parent = gethui() end) end
-    if not parent then parent = LP:WaitForChild("PlayerGui") end
-    local old = parent:FindFirstChild("GrowCityPanel")
-    if old then old:Destroy() end
-
-    gui = Instance.new("ScreenGui")
-    gui.Name = "GrowCityPanel"
-    gui.ResetOnSpawn = false
-    gui.Parent = parent
-
-    local frame = Instance.new("Frame")
-    frame.Name = "Main"
-    frame.Size = UDim2.new(0, 360, 0, 252)
-    frame.Position = UDim2.new(0, 12, 0, 90)
-    frame.BackgroundColor3 = Color3.fromRGB(16, 16, 20)
-    frame.BorderSizePixel = 1
-    frame.Active = true
-    frame.Parent = gui
-
-    local title = Instance.new("TextLabel")
-    title.Size = UDim2.new(1, -88, 0, 30)
-    title.BackgroundColor3 = Color3.fromRGB(30, 30, 40)
-    title.TextColor3 = Color3.fromRGB(255, 220, 120)
-    title.Font = Enum.Font.Code
-    title.TextSize = 15
-    title.TextXAlignment = Enum.TextXAlignment.Left
-    title.Text = "  GrowCity v" .. Gc.version .. " — Restart Core"
-    title.Parent = frame
-
-    local rescanBtn = Instance.new("TextButton")
-    rescanBtn.Size = UDim2.new(0, 44, 0, 26)
-    rescanBtn.Position = UDim2.new(1, -86, 0, 2)
-    rescanBtn.BackgroundColor3 = Color3.fromRGB(40, 90, 40)
-    rescanBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-    rescanBtn.Font = Enum.Font.Code
-    rescanBtn.TextSize = 11
-    rescanBtn.Text = "SCAN"
-    rescanBtn.Parent = frame
-    rescanBtn.MouseButton1Click:Connect(function()
-        logLine("Rescan manual diminta...")
-        Gc.refresh()
-    end)
-
-    local closeBtn = Instance.new("TextButton")
-    closeBtn.Size = UDim2.new(0, 38, 0, 26)
-    closeBtn.Position = UDim2.new(1, -40, 0, 2)
-    closeBtn.BackgroundColor3 = Color3.fromRGB(120, 40, 40)
-    closeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-    closeBtn.Font = Enum.Font.Code
-    closeBtn.TextSize = 11
-    closeBtn.Text = "X"
-    closeBtn.Parent = frame
-    closeBtn.MouseButton1Click:Connect(function() Gc.unload() end)
-
-    statusLabel = Instance.new("TextLabel")
-    statusLabel.Size = UDim2.new(1, -12, 0, 168)
-    statusLabel.Position = UDim2.new(0, 6, 0, 36)
-    statusLabel.BackgroundTransparency = 1
-    statusLabel.TextColor3 = Color3.fromRGB(220, 220, 220)
-    statusLabel.Font = Enum.Font.Code
-    statusLabel.TextSize = 13
-    statusLabel.TextXAlignment = Enum.TextXAlignment.Left
-    statusLabel.TextYAlignment = Enum.TextYAlignment.Top
-    statusLabel.Text = "Menghubungkan..."
-    statusLabel.Parent = frame
-
-    logLabel = Instance.new("TextLabel")
-    logLabel.Size = UDim2.new(1, -12, 0, 40)
-    logLabel.Position = UDim2.new(0, 6, 0, 206)
-    logLabel.BackgroundTransparency = 1
-    logLabel.TextColor3 = Color3.fromRGB(150, 200, 150)
-    logLabel.Font = Enum.Font.Code
-    logLabel.TextSize = 11
-    logLabel.TextXAlignment = Enum.TextXAlignment.Left
-    logLabel.TextYAlignment = Enum.TextYAlignment.Top
-    logLabel.Text = ""
-    logLabel.Parent = frame
-
-    Gc._setLog = function(s) if logLabel then logLabel.Text = "» " .. s end end
-
-    -- drag sederhana via title bar
-    local dragging, dragStart, frameStart = false, nil, nil
-    title.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = true
-            dragStart = input.Position
-            frameStart = frame.Position
-        end
-    end)
-    title.InputEnded:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = false
-        end
-    end)
-    game:GetService("UserInputService").InputChanged:Connect(function(input)
-        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-            local d = input.Position - dragStart
-            frame.Position = UDim2.new(frameStart.X.Scale, frameStart.X.Offset + d.X, frameStart.Y.Scale, frameStart.Y.Offset + d.Y)
-        end
-    end)
 end
 
 --------------------------------------------------------------------
@@ -299,7 +194,6 @@ function Gc.selectedId()
 end
 
 -- Pilih item yang SUDAH assigned di slot cepat (jalur step, terbukti R10/R11).
--- Item di luar assigned -> false (jalur assign belum terpetakan).
 function Gc.selectId(id)
     local qb = Gc.refs.qb
     if not qb then return false, "quickbar belum ketemu" end
@@ -315,6 +209,19 @@ function Gc.selectId(id)
         if Gc.selectedId() == id then return true end
     end
     return false, "selectedId tidak mencapai " .. tostring(id)
+end
+
+-- Cari id assigned pertama yang cocok dengan predikat (buat tombol tes).
+function Gc.findAssigned(pred)
+    local qb = Gc.refs.qb
+    if not qb then return nil end
+    local assigned = rawget(qb, "assigned") or {}
+    for i = 1, 4 do
+        local id = assigned[i]
+        local e = id and Gc.itemEntry(id)
+        if e and Gc.invCount(id) > 0 and pred(e, id) then return id end
+    end
+    return nil
 end
 
 function Gc.treeAt(tx, ty)
@@ -341,7 +248,7 @@ function Gc.breakTile(tx, ty)
     local every = (Gc.refs.rules and Gc.refs.rules.PUNCH_EVERY) or 0.22
     for _ = 1, maxHits do
         pcall(fn, tx + 1, ty + 1)
-        task.wait(every + 0.08)
+        task.wait(every + (Gc.cfg.punchExtraMs / 1000))
         local fgNow = Gc.tileAt(tx, ty)
         local _, treeNow = Gc.treeAt(tx, ty)
         if tree0 and not treeNow then return true end
@@ -358,7 +265,7 @@ function Gc.plantTile(tx, ty, seedId)
     if not okSel then return false, errSel end
     local ok, err = pcall(fn, tx + 1, ty + 1)
     if not ok then return false, tostring(err) end
-    task.wait(0.8)
+    task.wait(Gc.cfg.actionWaitMs / 1000)
     local fgNow = Gc.tileAt(tx, ty)
     local _, treeNow = Gc.treeAt(tx, ty)
     if fgNow == seedId or treeNow then return true end
@@ -373,7 +280,7 @@ function Gc.placeTile(tx, ty, id)
     if not okSel then return false, errSel end
     local ok, err = pcall(fn, tx + 1, ty + 1)
     if not ok then return false, tostring(err) end
-    task.wait(0.6)
+    task.wait(math.max(0.3, Gc.cfg.actionWaitMs / 1000 - 0.2))
     local fgNow, bgNow = Gc.tileAt(tx, ty)
     if fgNow == id or bgNow == id then return true end
     return false, "block tidak muncul di target"
@@ -397,7 +304,7 @@ function Gc.jump()
 end
 
 --------------------------------------------------------------------
--- PANEL STATUS HIDUP + WATCHDOG
+-- TEKS STATUS (dipakai WindUI & panel fallback)
 --------------------------------------------------------------------
 local function fmtN(n)
     if type(n) ~= "number" then return "?" end
@@ -444,9 +351,238 @@ local function statusText()
     return table.concat(lines, "\n")
 end
 
+--------------------------------------------------------------------
+-- UI: WINDUI (utama) / PANEL POLOS (fallback)
+--------------------------------------------------------------------
+local Window = nil
+local fallbackGui, fallbackLabel = nil, nil
+
+local function safeUi(fn)
+    local ok, err = pcall(fn)
+    if not ok then warn("[GrowCity] UI error: " .. tostring(err)) end
+end
+
+local function setTestResult(s)
+    if Gc.ui.testResult then pcall(function() Gc.ui.testResult:SetDesc(tostring(s)) end) end
+    logLine("Tes: " .. tostring(s))
+end
+
+local function buildWindUI(WindUI)
+    Window = WindUI:CreateWindow({
+        Title = "GrowCity",
+        Icon = "sprout",
+        Author = "v" .. Gc.version .. " | Restart",
+        Folder = "KzoyzCity",
+        Size = UDim2.fromOffset(640, 380),
+        Theme = "Dark",
+        Transparent = true,
+        SideBarWidth = 150,
+        ToggleKey = Enum.KeyCode.Insert,
+    })
+    pcall(function()
+        Window:EditOpenButton({ Title = "GrowCity", Icon = "sprout", Draggable = true, OnlyMobile = false })
+    end)
+    Gc.ui.window = Window
+
+    local groups = {}
+    for _, g in ipairs({
+        { key = "farm", title = "Farming", icon = "sprout", opened = true },
+        { key = "setel", title = "Setelan", icon = "settings" },
+    }) do
+        local ok, sec = pcall(function() return Window:Section({ Title = g.title, Icon = g.icon, Opened = g.opened == true }) end)
+        if ok and type(sec) == "table" and type(sec.Tab) == "function" then groups[g.key] = sec end
+    end
+    local function makeTab(title, icon, group)
+        local parent = (group and groups[group]) or Window
+        local ok, tab = pcall(function() return parent:Tab({ Title = title, Icon = icon }) end)
+        if ok and tab then return tab end
+        return Window:Tab({ Title = title })
+    end
+    local function notify(title, content)
+        pcall(function() WindUI:Notify({ Title = title, Content = content, Duration = 3, Icon = "info" }) end)
+    end
+    Gc.ui.notify = notify
+
+    -- TAB STATUS ------------------------------------------------------------
+    local statusTab = makeTab("Status", "activity", "farm")
+    safeUi(function()
+        Gc.ui.status = statusTab:Paragraph({ Title = "Status", Desc = "Menghubungkan..." })
+    end)
+    safeUi(function()
+        Gc.ui.logPar = statusTab:Paragraph({ Title = "Log", Desc = "-" })
+    end)
+    Gc._setLog = function(s)
+        if Gc.ui.logPar then pcall(function() Gc.ui.logPar:SetDesc(s) end) end
+    end
+    safeUi(function()
+        statusTab:Button({
+            Title = "Scan Ulang Refs",
+            Desc = "Cari ulang world / inventory / quickbar / fungsi aksi",
+            Callback = function()
+                logLine("Rescan manual...")
+                local okAll = Gc.refresh()
+                notify("GrowCity", okAll and "Refs lengkap." or "Refs belum lengkap, coba lagi sesudah masuk world.")
+            end,
+        })
+    end)
+    safeUi(function()
+        statusTab:Button({
+            Title = "Tutup Script",
+            Desc = "Unload GrowCity (window + semua loop berhenti)",
+            Callback = function() Gc.unload() end,
+        })
+    end)
+
+    -- TAB TES AKSI ----------------------------------------------------------
+    local testTab = makeTab("Tes Aksi", "flask-conical", "farm")
+    safeUi(function()
+        testTab:Paragraph({
+            Title = "Cara Pakai",
+            Desc = "Berdiri di tanah datar. Semua tombol bekerja di TILE KANAN karakter (tile pemain +1, 0) memakai API yang sudah terbukti di probe restart.",
+        })
+    end)
+    safeUi(function()
+        Gc.ui.testResult = testTab:Paragraph({ Title = "Hasil Tes", Desc = "-" })
+    end)
+    local function rightTile()
+        local tx, ty = Gc.tile()
+        if not tx then return nil end
+        return tx + 1, ty
+    end
+    safeUi(function()
+        testTab:Button({
+            Title = "Pecahkan Tile Kanan",
+            Desc = "breakTile di tile kanan (pukulan = hits item)",
+            Callback = function()
+                local tx, ty = rightTile()
+                if not tx then setTestResult("posisi belum terbaca") return end
+                local fg = Gc.tileAt(tx, ty)
+                setTestResult("memukul tile " .. tostring(tx) .. "," .. tostring(ty) .. " (fg=" .. tostring(fg) .. ")...")
+                local ok, err = Gc.breakTile(tx, ty)
+                setTestResult(ok and ("BERHASIL: tile " .. tostring(tx) .. "," .. tostring(ty) .. " pecah") or ("GAGAL: " .. tostring(err)))
+            end,
+        })
+    end)
+    safeUi(function()
+        testTab:Button({
+            Title = "Tanam Seed di Tile Kanan",
+            Desc = "Seed assigned pertama yang berstok (jalur step + tryPlant)",
+            Callback = function()
+                local tx, ty = rightTile()
+                if not tx then setTestResult("posisi belum terbaca") return end
+                local seedId = Gc.findAssigned(function(e) return e.kind == "seed" end)
+                if not seedId then setTestResult("tidak ada seed assigned yang berstok") return end
+                setTestResult("menanam seed " .. tostring(seedId) .. " di " .. tostring(tx) .. "," .. tostring(ty) .. "...")
+                local ok, err = Gc.plantTile(tx, ty, seedId)
+                setTestResult(ok and ("BERHASIL: seed " .. tostring(seedId) .. " tertanam") or ("GAGAL: " .. tostring(err)))
+            end,
+        })
+    end)
+    safeUi(function()
+        testTab:Button({
+            Title = "Taruh Block di Tile Kanan",
+            Desc = "Block foreground assigned pertama yang berstok (jalur step + tryPlace)",
+            Callback = function()
+                local tx, ty = rightTile()
+                if not tx then setTestResult("posisi belum terbaca") return end
+                local blkId = Gc.findAssigned(function(e) return e.kind ~= "seed" and e.kind ~= "tool" and e.background ~= true end)
+                if not blkId then setTestResult("tidak ada block fg assigned yang berstok") return end
+                setTestResult("menaruh block " .. tostring(blkId) .. " di " .. tostring(tx) .. "," .. tostring(ty) .. "...")
+                local ok, err = Gc.placeTile(tx, ty, blkId)
+                setTestResult(ok and ("BERHASIL: block " .. tostring(blkId) .. " terpasang") or ("GAGAL: " .. tostring(err)))
+            end,
+        })
+    end)
+
+    -- TAB SETELAN -----------------------------------------------------------
+    local setTab = makeTab("Setelan", "settings", "setel")
+    safeUi(function()
+        setTab:Slider({
+            Title = "Jeda Ekstra Pukulan (ms)",
+            Desc = "Ditambahkan di atas PUNCH_EVERY game saat breakTile",
+            Step = 10,
+            Value = { Min = 0, Max = 300, Default = Gc.cfg.punchExtraMs },
+            Callback = function(v)
+                v = tonumber(v)
+                if v then Gc.cfg.punchExtraMs = v end
+            end,
+        })
+    end)
+    safeUi(function()
+        setTab:Slider({
+            Title = "Jeda Verifikasi Aksi (ms)",
+            Desc = "Waktu tunggu sesudah tanam/taruh sebelum hasil dicek",
+            Step = 50,
+            Value = { Min = 300, Max = 2000, Default = Gc.cfg.actionWaitMs },
+            Callback = function(v)
+                v = tonumber(v)
+                if v then Gc.cfg.actionWaitMs = v end
+            end,
+        })
+    end)
+    safeUi(function()
+        setTab:Paragraph({
+            Title = "Info",
+            Desc = "GrowCity v" .. Gc.version .. " (jalur restart). Mesin: refs getgc + tryUse. UI: WindUI (gaya AmbaHub). Fitur farming menyusul di atas inti ini.",
+        })
+    end)
+end
+
+local function buildFallbackPanel()
+    local parent = nil
+    if type(gethui) == "function" then pcall(function() parent = gethui() end) end
+    if not parent then parent = LP:WaitForChild("PlayerGui") end
+    local old = parent:FindFirstChild("GrowCityPanel")
+    if old then old:Destroy() end
+    fallbackGui = Instance.new("ScreenGui")
+    fallbackGui.Name = "GrowCityPanel"
+    fallbackGui.ResetOnSpawn = false
+    fallbackGui.Parent = parent
+    local frame = Instance.new("Frame")
+    frame.Size = UDim2.new(0, 360, 0, 230)
+    frame.Position = UDim2.new(0, 12, 0, 90)
+    frame.BackgroundColor3 = Color3.fromRGB(16, 16, 20)
+    frame.BorderSizePixel = 1
+    frame.Parent = fallbackGui
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1, -46, 0, 30)
+    title.BackgroundColor3 = Color3.fromRGB(30, 30, 40)
+    title.TextColor3 = Color3.fromRGB(255, 220, 120)
+    title.Font = Enum.Font.Code
+    title.TextSize = 15
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.Text = "  GrowCity v" .. Gc.version .. " (fallback)"
+    title.Parent = frame
+    local closeBtn = Instance.new("TextButton")
+    closeBtn.Size = UDim2.new(0, 38, 0, 26)
+    closeBtn.Position = UDim2.new(1, -40, 0, 2)
+    closeBtn.BackgroundColor3 = Color3.fromRGB(120, 40, 40)
+    closeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    closeBtn.Font = Enum.Font.Code
+    closeBtn.TextSize = 11
+    closeBtn.Text = "X"
+    closeBtn.Parent = frame
+    closeBtn.MouseButton1Click:Connect(function() Gc.unload() end)
+    fallbackLabel = Instance.new("TextLabel")
+    fallbackLabel.Size = UDim2.new(1, -12, 1, -42)
+    fallbackLabel.Position = UDim2.new(0, 6, 0, 36)
+    fallbackLabel.BackgroundTransparency = 1
+    fallbackLabel.TextColor3 = Color3.fromRGB(220, 220, 220)
+    fallbackLabel.Font = Enum.Font.Code
+    fallbackLabel.TextSize = 13
+    fallbackLabel.TextXAlignment = Enum.TextXAlignment.Left
+    fallbackLabel.TextYAlignment = Enum.TextYAlignment.Top
+    fallbackLabel.Text = "Menghubungkan (WindUI gagal dimuat)..."
+    fallbackLabel.Parent = frame
+    Gc._setLog = function(s) logLineSilent(s) end
+end
+
+function logLineSilent(_) end
+
 function Gc.unload()
     Gc.alive = false
-    if gui then pcall(function() gui:Destroy() end) end
+    if Window then pcall(function() Window:Destroy() end) Window = nil end
+    if fallbackGui then pcall(function() fallbackGui:Destroy() end) fallbackGui = nil end
     local genv = (getgenv and getgenv()) or _G
     if genv.GrowCity == Gc then genv.GrowCity = nil end
     print("[GrowCity] unload")
@@ -459,8 +595,28 @@ local genv = (getgenv and getgenv()) or _G
 if genv.GrowCity and genv.GrowCity.unload then pcall(genv.GrowCity.unload) end
 genv.GrowCity = Gc
 
-buildPanel()
-logLine("Boot GrowCity v" .. Gc.version .. " (restart core)")
+local windOk, WindUI = false, nil
+do
+    local ok, res = pcall(function()
+        return loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
+    end)
+    if ok and type(res) == "table" and type(res.CreateWindow) == "function" then
+        windOk, WindUI = true, res
+    end
+end
+
+if windOk then
+    local okBuild = pcall(buildWindUI, WindUI)
+    if not okBuild then
+        warn("[GrowCity] WindUI gagal dibangun — pakai panel fallback")
+        buildFallbackPanel()
+    end
+else
+    warn("[GrowCity] WindUI gagal dimuat — pakai panel fallback")
+    buildFallbackPanel()
+end
+
+logLine("Boot GrowCity v" .. Gc.version .. " (restart core, UI " .. (windOk and "WindUI" or "fallback") .. ")")
 
 task.spawn(function()
     local tries = 0
@@ -469,19 +625,24 @@ task.spawn(function()
         tries = tries + 1
         task.wait(1)
     end
-    if Gc.refs.world then logLine("Terhubung. Panel status hidup.")
-    else logLine("Refs belum lengkap — pakai tombol SCAN sesudah masuk world.") end
+    if Gc.refs.world then
+        logLine("Terhubung. Status hidup.")
+        if Gc.ui.notify then Gc.ui.notify("GrowCity", "Terhubung ke " .. tostring(Gc.refs.world.name) .. " — semua refs OK.") end
+    else
+        logLine("Refs belum lengkap — pakai tombol Scan Ulang sesudah masuk world.")
+    end
 end)
 
 task.spawn(function()
     local watch = 0
     while Gc.alive do
-        if statusLabel and gui and gui.Parent then
-            local ok, txt = pcall(statusText)
-            if ok then statusLabel.Text = txt end
+        local ok, txt = pcall(statusText)
+        if ok then
+            if Gc.ui.status then pcall(function() Gc.ui.status:SetDesc(txt) end) end
+            if fallbackLabel and fallbackGui and fallbackGui.Parent then fallbackLabel.Text = txt end
         end
         watch = watch + 1
-        if watch >= 6 then -- ±3 detik: watchdog refs
+        if watch >= 6 then
             watch = 0
             if refsBroken() then
                 logLine("Refs putus — rescan...")
@@ -492,5 +653,4 @@ task.spawn(function()
     end
 end)
 
-logLine("API siap di getgenv().GrowCity (pos/tile/selectId/breakTile/plantTile/placeTile/holdKey)")
 return Gc

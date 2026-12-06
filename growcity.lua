@@ -1,4 +1,8 @@
--- GrowCity v0.2.0 (Jalur Restart) — INTI + KULIT WINDUI GAYA k.lua
+-- GrowCity v0.3.0 (Jalur Restart) — INTI + WINDUI + NAVIGASI moveTo
+-- v0.3.0: navigasi horizontal presisi tile (Gc.moveTo) — jalan pakai
+-- VIM dengan umpan balik posisi TileRenderer, berhenti di tengah tile
+-- tujuan, lompat otomatis kalau terhalang tembok 1 tile (apex lompat
+-- terukur 1,33 tile di R4). Tombol tesnya ada di Tab Tes Aksi.
 -- Mesinnya sama persis dengan v0.1.0 yang TERBUKTI di dalam game
 -- (Probe RESTART-1..11 + tes panel v0.1.0):
 --   * Refs hidup via getgc: world (fg/bg 100x60), inventory, instans
@@ -16,7 +20,7 @@
 -- Folder config in-game proyek ini: KzoyzCity.
 
 local Gc = {}
-Gc.version = "0.2.0"
+Gc.version = "0.3.0"
 Gc.alive = true
 Gc.refs = {}
 Gc.api = {}
@@ -290,17 +294,96 @@ end
 -- GERAK (VIM, terbukti R4)
 --------------------------------------------------------------------
 local KEYMAP = { A = Enum.KeyCode.A, D = Enum.KeyCode.D, W = Enum.KeyCode.W, S = Enum.KeyCode.S, Space = Enum.KeyCode.Space }
-function Gc.holdKey(keyName, seconds)
-    local kc = KEYMAP[keyName]
-    if not kc then return false end
+
+-- Manajemen tombol tahan: satu arah pada satu waktu, selalu dilepas.
+local heldKeyName = nil
+local function pressKey(name)
+    if heldKeyName == name then return end
+    if heldKeyName then
+        local old = KEYMAP[heldKeyName]
+        if old then pcall(function() VIM:SendKeyEvent(false, old, false, game) end) end
+        heldKeyName = nil
+    end
+    local kc = KEYMAP[name]
+    if not kc then return end
     pcall(function() VIM:SendKeyEvent(true, kc, false, game) end)
+    heldKeyName = name
+end
+local function releaseKey()
+    if heldKeyName then
+        local kc = KEYMAP[heldKeyName]
+        if kc then pcall(function() VIM:SendKeyEvent(false, kc, false, game) end) end
+        heldKeyName = nil
+    end
+end
+Gc._releaseKey = releaseKey
+
+function Gc.holdKey(keyName, seconds)
+    if not KEYMAP[keyName] then return false end
+    pressKey(keyName)
     task.wait(seconds or 0.3)
-    pcall(function() VIM:SendKeyEvent(false, kc, false, game) end)
+    releaseKey()
     return true
 end
 
 function Gc.jump()
     return Gc.holdKey("Space", 0.15)
+end
+
+--------------------------------------------------------------------
+-- NAVIGASI moveTo (horizontal presisi tile; lompat rintangan 1 tile)
+-- Tile tx menempati posisi x di [tx+0.5, tx+1.5) -> target tengah
+-- tx+1.0, toleransi berhenti 0.25 tile. Deteksi macet: posisi nyaris
+-- tidak berubah 0.35 dtk sambil tombol ditahan -> lompat (maks 6x).
+--------------------------------------------------------------------
+Gc.navCancel = false
+function Gc.stopMove()
+    Gc.navCancel = true
+    releaseKey()
+end
+
+function Gc.moveTo(tx, timeout)
+    Gc.navCancel = false
+    local px0 = Gc.pos()
+    if not px0 then return false, "posisi belum terbaca" end
+    local target = tx + 1.0
+    local dist = math.abs(target - px0)
+    local deadline = os.clock() + (timeout or (dist / 5 + 3))
+    local lastX, stuckT, jumps = px0, 0, 0
+    while Gc.alive and not Gc.navCancel and os.clock() < deadline do
+        local px = Gc.pos()
+        if px then
+            local dx = target - px
+            if math.abs(dx) <= 0.25 then
+                releaseKey()
+                return true
+            end
+            pressKey(dx > 0 and "D" or "A")
+            if math.abs(px - lastX) < 0.02 then
+                stuckT = stuckT + 0.05
+                if stuckT >= 0.35 then
+                    stuckT = 0
+                    jumps = jumps + 1
+                    if jumps > 6 then
+                        releaseKey()
+                        return false, "terhalang (sudah lompat 6x)"
+                    end
+                    pcall(function() VIM:SendKeyEvent(true, Enum.KeyCode.Space, false, game) end)
+                    task.wait(0.15)
+                    pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.Space, false, game) end)
+                end
+            else
+                stuckT = 0
+            end
+            lastX = px
+        end
+        task.wait(0.05)
+    end
+    releaseKey()
+    if Gc.navCancel then return false, "dibatalkan" end
+    local ctxNow = Gc.tile()
+    if ctxNow == tx then return true end
+    return false, "timeout sebelum sampai"
 end
 
 --------------------------------------------------------------------
@@ -494,6 +577,51 @@ local function buildWindUI(WindUI)
         })
     end)
 
+    safeUi(function()
+        testTab:Button({
+            Title = "Jalan 5 Tile ke Kanan",
+            Desc = "Tes moveTo: berhenti pas di tile +5 (lompat kalau terhalang 1 tile)",
+            Callback = function()
+                local tx, ty = Gc.tile()
+                if not tx then setTestResult("posisi belum terbaca") return end
+                setTestResult("jalan ke tile " .. tostring(tx + 5) .. "...")
+                task.spawn(function()
+                    local ok, err = Gc.moveTo(tx + 5)
+                    local nowTx = Gc.tile()
+                    setTestResult(ok and ("BERHASIL: berhenti di tile " .. tostring(nowTx) .. " (target " .. tostring(tx + 5) .. ")")
+                        or ("GAGAL jalan: " .. tostring(err) .. " (berhenti di " .. tostring(nowTx) .. ")"))
+                end)
+            end,
+        })
+    end)
+    safeUi(function()
+        testTab:Button({
+            Title = "Jalan 5 Tile ke Kiri",
+            Desc = "Tes moveTo: berhenti pas di tile -5",
+            Callback = function()
+                local tx, ty = Gc.tile()
+                if not tx then setTestResult("posisi belum terbaca") return end
+                setTestResult("jalan ke tile " .. tostring(tx - 5) .. "...")
+                task.spawn(function()
+                    local ok, err = Gc.moveTo(tx - 5)
+                    local nowTx = Gc.tile()
+                    setTestResult(ok and ("BERHASIL: berhenti di tile " .. tostring(nowTx) .. " (target " .. tostring(tx - 5) .. ")")
+                        or ("GAGAL jalan: " .. tostring(err) .. " (berhenti di " .. tostring(nowTx) .. ")"))
+                end)
+            end,
+        })
+    end)
+    safeUi(function()
+        testTab:Button({
+            Title = "Berhenti Jalan",
+            Desc = "Batalkan moveTo yang sedang jalan + lepas semua tombol",
+            Callback = function()
+                Gc.stopMove()
+                setTestResult("navigasi dibatalkan")
+            end,
+        })
+    end)
+
     -- TAB SETELAN -----------------------------------------------------------
     local setTab = makeTab("Setelan", "settings", "setel")
     safeUi(function()
@@ -581,6 +709,7 @@ function logLineSilent(_) end
 
 function Gc.unload()
     Gc.alive = false
+    Gc.stopMove()
     if Window then pcall(function() Window:Destroy() end) Window = nil end
     if fallbackGui then pcall(function() fallbackGui:Destroy() end) fallbackGui = nil end
     local genv = (getgenv and getgenv()) or _G

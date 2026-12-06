@@ -1736,25 +1736,59 @@ end
 -- sana sekali dan selalu segar. Cara lama (tebakan bentuk ala Growlock)
 -- cuma ketemu kalau pas connect lagi ada drop tergeletak di tanah;
 -- instans ini dicari apa pun isi tanahnya, jadi Drop tidak lotre lagi.
+-- Nilai seorang calon DropRenderer: jumlah drop yang dipegangnya, atau nil
+-- kalau bukan renderer / renderernya sudah mati. Renderer lama bisa
+-- tertinggal di memori sesudah world selesai dimuat / pindah world, dan
+-- daftar drop-nya kosong selamanya — log v1.0.19-D membuktikan Drops.list
+-- yang tersambung isinya 0 terus padahal drop beterbangan di layar.
+Gc.dropScore = function(v)
+    if type(v) ~= "table" then return nil end
+    local drops = rawget(v, "drops")
+    if type(drops) ~= "table" or type(rawget(v, "byUid")) ~= "table"
+        or rawget(v, "localUserId") == nil then
+        return nil
+    end
+    local cont = rawget(v, "container")
+    if typeof(cont) == "Instance" and cont.Parent == nil then return nil end -- wadah gambar dibuang: renderer mati
+    return #drops
+end
+
 function Gc.findDrops()
-    local inst = Gc.DropInst
-    if not (inst and type(rawget(inst, "drops")) == "table") then
-        inst = nil
-        if getgc then
-            local okG, all = pcall(getgc, true)
-            if okG and type(all) == "table" then
-                for _, v in ipairs(all) do
-                    if type(v) == "table" and type(rawget(v, "drops")) == "table"
-                        and type(rawget(v, "byUid")) == "table" and rawget(v, "localUserId") ~= nil then
-                        inst = v
-                        break
-                    end
-                end
+    local best, bestN = nil, -1
+    local cur = Gc.DropInst
+    local curN = cur and Gc.dropScore(cur)
+    if curN then best, bestN = cur, curN end
+    if getgc then
+        local okG, all = pcall(getgc, true)
+        if okG and type(all) == "table" then
+            for _, v in ipairs(all) do
+                local n = Gc.dropScore(v)
+                if n and n > bestN then best, bestN = v, n end
             end
         end
-        Gc.DropInst = inst
     end
-    if inst then Drops.list = rawget(inst, "drops") end
+    Gc.DropInst = best
+    if best then Drops.list = rawget(best, "drops") end
+    return Drops.list ~= nil
+end
+
+-- Samakan Drops.list dengan renderer yang hidup: game bisa mengganti
+-- tabel .drops atau renderernya sendiri kapan saja, jadi titik ini
+-- dipanggil berkala dari collectTick — baca ulang murah tiap panggil,
+-- pindai penuh paling sering tiap 2 detik.
+function Gc.syncDrops()
+    local inst = Gc.DropInst
+    if inst and Gc.dropScore(inst) then
+        local cur = rawget(inst, "drops")
+        if type(cur) == "table" and cur ~= Drops.list then Drops.list = cur end
+    else
+        inst = nil
+    end
+    local now = os.clock()
+    if not inst or (Gc.DropSyncAt or 0) <= now then
+        Gc.DropSyncAt = now + 2
+        Gc.findDrops()
+    end
     return Drops.list ~= nil
 end
 
@@ -1769,7 +1803,7 @@ function Gc.dbg(msg)
     local log = Gc.DbgLog
     log[#log + 1] = ("[%.2f] %s"):format(os.clock(), tostring(msg))
     if #log > 220 then table.remove(log, 1) end
-    if #log % 20 == 0 then Gc.dbgDump() end
+    if #log % 100 == 0 then Gc.dbgDump() end
 end
 
 local function findRefs()
@@ -2527,8 +2561,9 @@ local function findDropRefs(deep)
         end
     end
     -- GrowCity (GC v1.0.15): jalur Growlock di atas tidak ada di game ini;
-    -- sambungkan ke DropRenderer resmi game.
-    if not Drops.list then Gc.findDrops() end
+    -- sambungkan ke DropRenderer resmi game (v1.0.20: sinkron yang
+    -- menyembuhkan diri — renderer/tabel bisa diganti game kapan saja).
+    Gc.syncDrops()
     return Drops.list ~= nil
 end
 
@@ -2709,6 +2744,7 @@ local function collectTick()
     if tnow < (Drops.nextTick or 0) then return end -- 5-10x per detik cukup (hemat FPS)
     Drops.nextTick = tnow + ((State.CollectMode == "Remote") and 0.1 or 0.2)
     local list = Drops.list
+    if Gc.syncDrops then Gc.syncDrops(); list = Drops.list end
     if not list then
         local now = os.clock()
         if now >= nextDropScan then -- cari daftar drop paling sering tiap 5 detik
@@ -3261,33 +3297,44 @@ local function farmLoop(runId)
                 task.wait(0.05)
             end
             Gc.dbg("dropsNear sesudah tunggu = " .. dropsNear())
-            -- TES GERAK: geser kiri-kanan singkat, ukur perpindahan aktor —
-            -- membuktikan lapisan gerak hidup di dalam konteks farmLoop.
-            local okS, st0 = pcall(Refs.State)
-            if okS and type(st0) == "table" and type(st0.x) == "number" then
-                local wasActive = AutoInput.active
-                local mx0 = st0.x
-                AutoInput.active = true
-                AutoInput.left = true
-                task.wait(0.35)
-                AutoInput.left = false
-                AutoInput.right = true
-                task.wait(0.35)
-                AutoInput.right = false
-                AutoInput.active = wasActive
-                local okS2, st1 = pcall(Refs.State)
-                local mx1 = (okS2 and type(st1) == "table" and type(st1.x) == "number") and st1.x or -999
-                Gc.dbg(("MOVE TEST x %.2f -> %.2f grounded=%s vx=%s"):format(mx0, mx1,
-                    tostring(okS2 and st1 and st1.grounded), tostring(okS2 and st1 and st1.vx)))
-            else
-                Gc.dbg("MOVE TEST batal: Refs.State tidak ada")
+            -- TES GERAK (sekali per sesi): ukur perpindahan SESUDAH fase
+            -- kiri dan SESUDAH fase kanan secara terpisah — tes v1.0.19-D
+            -- mengukur gabungan kiri+kanan jadi perpindahannya saling hapus.
+            if not Gc.MoveTested then
+                Gc.MoveTested = true
+                local okS, st0 = pcall(Refs.State)
+                if okS and type(st0) == "table" and type(st0.x) == "number" then
+                    local wasActive = AutoInput.active
+                    local function mx()
+                        local ok2, st2 = pcall(Refs.State)
+                        return (ok2 and type(st2) == "table" and type(st2.x) == "number") and st2.x or -999
+                    end
+                    local x0 = st0.x
+                    AutoInput.active = true
+                    AutoInput.left = true
+                    task.wait(0.4)
+                    AutoInput.left = false
+                    local xL = mx()
+                    AutoInput.right = true
+                    task.wait(0.4)
+                    AutoInput.right = false
+                    local xR = mx()
+                    AutoInput.active = wasActive
+                    Gc.dbg(("MOVE TEST x0=%.3f kiri->%.3f (dx %.3f) kanan->%.3f (dx %.3f)"):format(
+                        x0, xL, xL - x0, xR, xR - xL))
+                    Gc.dbgDump()
+                else
+                    Gc.dbg("MOVE TEST batal: Refs.State tidak ada")
+                end
             end
             Drops.waitSpawn(tiles)
-            local taOk = Drops.touchAll(tiles, px, py)
-            Gc.dbg("touchAll -> " .. tostring(taOk))
-            local jcN = Drops.jumpCollect(8)
-            Gc.dbg("jumpCollect -> " .. tostring(jcN))
-            local fdOk, fdN = pcall(Move.fetchDrops, function() return State.Running and alive() end, 6, nil, 12)
+            local taOk, taRes = pcall(Drops.touchAll, tiles, px, py)
+            Gc.dbg("touchAll -> " .. tostring(taOk) .. "/" .. tostring(taRes))
+            Gc.dbgDump()
+            local jcOk, jcN = pcall(Drops.jumpCollect, 8)
+            Gc.dbg("jumpCollect -> " .. tostring(jcOk) .. "/" .. tostring(jcN))
+            Gc.dbgDump()
+            local fdOk, fdN = pcall(Move.fetchDrops, function() return State.Running and alive() end, 6, nil, 6)
             Gc.dbg("fetchDrops -> ok=" .. tostring(fdOk) .. " n=" .. tostring(fdN))
             Gc.dbgDump()
         else
@@ -9362,7 +9409,7 @@ BootMark("F: mau bikin window")
 local Window = I18N.wrap(WindUI:CreateWindow({
     Title = "GrowCity",
     Icon = "sprout",
-    Author = "GC v1.0.19-D (diagnostik) | Tester",
+    Author = "GC v1.0.20 | Tester",
     Folder = "KzoyzCity",
     Size = UDim2.fromOffset(640, 380),
     Theme = "Dark",

@@ -1,7 +1,7 @@
 -- GROWCITY BOOTCHECK: unduh + compile + jalankan growcity.lua, lapor apa adanya.
 -- Panel dibangun DULUAN; semua hasil tampil di panel + print + setclipboard.
 local URL = "https://raw.githubusercontent.com/CielHub/AmbaCity/main/growcity.lua"
-local EXPECT = 553036 -- ukuran sehat GC v1.0.19-D
+local EXPECT = 554959 -- ukuran sehat GC v1.0.20
 local lines = {}
 local function add(s) table.insert(lines, tostring(s)) end
 add("== GROWCITY BOOTCHECK ==")
@@ -45,8 +45,8 @@ end
 local ok1, body1 = fetch(URL)
 add("unduh polos : " .. (ok1 and ("OK, " .. #body1 .. " byte") or ("GAGAL: " .. tostring(body1):sub(1, 120))))
 if ok1 then add("  awal isi: " .. tostring(body1):sub(1, 60):gsub("\n", " ")) end
-local ok2, body2 = fetch(URL .. "?v=119")
-add("unduh ?v=119: " .. (ok2 and ("OK, " .. #body2 .. " byte") or ("GAGAL: " .. tostring(body2):sub(1, 120))))
+local ok2, body2 = fetch(URL .. "?v=120")
+add("unduh ?v=120: " .. (ok2 and ("OK, " .. #body2 .. " byte") or ("GAGAL: " .. tostring(body2):sub(1, 120))))
 if ok2 then add("  awal isi: " .. tostring(body2):sub(1, 60):gsub("\n", " ")) end
 
 local body = (ok2 and body2) or (ok1 and body1)

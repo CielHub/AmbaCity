@@ -1,4 +1,9 @@
--- GrowCity v0.6.0 (Jalur Restart) — NAVIGASI A* + FARMER MULTI-BARIS
+-- GrowCity v0.6.1 (Jalur Restart) — FIX MACET FASE TANAM
+-- v0.6.1: fase tanam TIDAK lagi memanggil Gc.treeAt (pemindaian getgc
+-- penuh) untuk setiap tile — daftar posisi pohon diambil SEKALI jadi
+-- treeSet lalu dicek lokal. Di v0.6.0 world besar = ribuan scan berat
+-- berturut-turut -> karakter diam lama seperti macet.
+-- v0.6.0: NAVIGASI A* + FARMER MULTI-BARIS
 -- v0.6.0: pathfinding di atas graf "tile berdiri" (stance) — gerakan
 -- jalan / jatuh lewat tepi / lompat naik 1 / tembus one-way ke atas
 -- (model dari R15) — dieksekusi per segmen (moveTo + lompat terjadwal,
@@ -33,7 +38,7 @@
 -- Folder config in-game proyek ini: KzoyzCity.
 
 local Gc = {}
-Gc.version = "0.6.0"
+Gc.version = "0.6.1"
 Gc.alive = true
 Gc.refs = {}
 Gc.api = {}
@@ -823,13 +828,16 @@ function Gc.startFarmer()
                 -- 2) TANAM tile kosong berpijak di SEMUA baris (maks 80/putaran)
                 if F.running and F.plant and F.seedId and Gc.invCount(F.seedId) > 0 then
                     local myTx2 = Gc.tile()
+                    -- Posisi pohon diambil SEKALI (v0.6.1) — JANGAN panggil
+                    -- Gc.treeAt per tile (itu pemindaian getgc penuh).
+                    local treeSet = {}
+                    for _, t in ipairs(Gc.treesList()) do treeSet[t.tx .. "," .. t.ty] = true end
                     local empties = {}
                     for ty2 = 1, 58 do
                         for tx = 0, 99 do
                             local fgE = Gc.tileAt(tx, ty2)
                             if fgE == 0 and navGround(tx, ty2 + 1) then
-                                local _, treeThere = Gc.treeAt(tx, ty2)
-                                if not treeThere and not F.skip[tx .. "," .. ty2] then
+                                if not treeSet[tx .. "," .. ty2] and not F.skip[tx .. "," .. ty2] then
                                     empties[#empties + 1] = { tx = tx, ty = ty2 }
                                 end
                             end

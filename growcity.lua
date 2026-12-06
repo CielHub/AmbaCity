@@ -3133,7 +3133,15 @@ local function farmLoop(runId)
             end
         end
 
-        local gcBroken0 = State.Broken -- GrowCity: penanda buat sapuan collect sesudah break (di bawah)
+        -- GrowCity: potret isi tile grid sebelum break — counter "broke" bawaan
+        -- tidak bisa diandalkan di game ini (grid lokal telat berubah sesudah
+        -- pukulan), jadi sapuan collect di bawah mendeteksi pecah dari sini.
+        local gcWasFull = {}
+        for _, t in ipairs(tiles) do
+            if tileAt("fg", t.x, t.y) ~= 0 or tileAt("bg", t.x, t.y) ~= 0 then
+                gcWasFull[t.x .. "," .. t.y] = true
+            end
+        end
         -- 2) Pukul tile sampai habis (block depan lalu background).
         --    Server hanya terima 1 pukulan tiap ~0.22 detik (tangan biasa), jadi multi target
         --    = beberapa tile dipukul BERGANTIAN (sama seperti 2 jari). Semua tile benar-benar pecah.
@@ -3209,7 +3217,29 @@ local function farmLoop(runId)
         -- sapu tile grid, lalu datangi semua drop di sekitarnya (fetchDrops
         -- sudah mengecualikan titik drop Pabrik sendiri). Berlaku buat
         -- Auto Farm & sesi break Pabrik (dua-duanya lewat farmLoop ini).
-        if State.Broken > gcBroken0 and Drops.list and (State.AutoCollect or State.Override) and not State.DropPause then
+        local gcBroke = false
+        for _, t in ipairs(tiles) do
+            if gcWasFull[t.x .. "," .. t.y] and tileAt("fg", t.x, t.y) == 0 and tileAt("bg", t.x, t.y) == 0 then
+                gcBroke = true
+                break
+            end
+        end
+        if gcBroke and Drops.list and (State.AutoCollect or State.Override) and not State.DropPause then
+            -- drop baru munculnya belakangan (balasan server): tunggu sampai
+            -- ada drop di sekitar posisi kerja sebelum menyapu (maks 0,9 dtk)
+            local tW = os.clock()
+            while alive() and State.Running and os.clock() - tW < 0.9 do
+                local found = false
+                for _, d in ipairs(Drops.list) do
+                    if type(d) == "table" and type(d.x) == "number" and (d.n or 0) > 0
+                        and abs(d.x - (px + 0.5)) <= 4 and abs(d.y - (py + 0.5)) <= 4 then
+                        found = true
+                        break
+                    end
+                end
+                if found then break end
+                task.wait(0.05)
+            end
             Drops.waitSpawn(tiles)
             Drops.touchAll(tiles, px, py)
             Drops.jumpCollect(8)
@@ -4354,7 +4384,7 @@ function Drops.jumpCollect(maxSec)
                 and (d.n or 0) > 0 and d.armed ~= false and not d.taking
                 and not (d.uid and tried[d.uid]) then
                 local dx, dy = d.x - s.x, d.y - cy
-                if abs(dx) <= 2.2 and dy < -0.85 and dy > -2.8 then
+                if abs(dx) <= 2.6 and dy < -0.4 and dy > -3.0 then
                     local dd = abs(dx) + abs(dy)
                     if not bd or dd < bd then best, bd = d, dd end
                 end
@@ -9258,7 +9288,7 @@ BootMark("F: mau bikin window")
 local Window = I18N.wrap(WindUI:CreateWindow({
     Title = "GrowCity",
     Icon = "sprout",
-    Author = "GC v1.0.17 | Tester",
+    Author = "GC v1.0.18 | Tester",
     Folder = "KzoyzCity",
     Size = UDim2.fromOffset(640, 380),
     Theme = "Dark",

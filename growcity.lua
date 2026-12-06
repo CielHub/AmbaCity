@@ -1,4 +1,8 @@
--- GrowCity v0.3.0 (Jalur Restart) — INTI + WINDUI + NAVIGASI moveTo
+-- GrowCity v0.4.0 (Jalur Restart) — INTI + WINDUI + NAVIGASI + FARMER
+-- v0.4.0: Tab Farmer (gaya Farmer k.lua): panen pohon RIPE saja
+-- (isRipe game, terbukti R13) -> collect drop dengan jalan melewati
+-- (magnet) -> tanam ulang + tanam tile kosong berpijak di baris yang
+-- sama. Siklus per-pohon; Farmer tetap jalan & pindai ulang berkala.
 -- v0.3.0: navigasi horizontal presisi tile (Gc.moveTo) — jalan pakai
 -- VIM dengan umpan balik posisi TileRenderer, berhenti di tengah tile
 -- tujuan, lompat otomatis kalau terhalang tembok 1 tile (apex lompat
@@ -20,7 +24,7 @@
 -- Folder config in-game proyek ini: KzoyzCity.
 
 local Gc = {}
-Gc.version = "0.3.0"
+Gc.version = "0.4.0"
 Gc.alive = true
 Gc.refs = {}
 Gc.api = {}
@@ -239,6 +243,30 @@ function Gc.treeAt(tx, ty)
     return nil, nil
 end
 
+-- Daftar semua pohon sebagai koordinat tabel: { {tx=, ty=, rec=}, ... }
+function Gc.treesList()
+    local out = {}
+    local inst = Gc.refs.tree
+    if inst and type(inst.trees) == "table" then
+        for _, t in pairs(inst.trees) do
+            if type(t) == "table" and type(t.x) == "number" and type(t.y) == "number" then
+                out[#out + 1] = { tx = t.x - 1, ty = t.y - 1, rec = t }
+            end
+        end
+    end
+    return out
+end
+
+-- Ripe menurut GAME sendiri: TreeRenderer.isRipe(tree, os.time()) — R13.
+function Gc.isRipe(rec)
+    local cls = Gc.refs.treeClass
+    if cls and type(cls.isRipe) == "function" and type(rec) == "table" then
+        local ok, res = pcall(cls.isRipe, rec, os.time())
+        if ok and type(res) == "boolean" then return res end
+    end
+    return nil
+end
+
 -- Pukul tile tabel (tx,ty) sampai isi berubah / pohon hilang. Terbukti R6.
 function Gc.breakTile(tx, ty)
     local fn = Gc.api.tryBreak
@@ -387,6 +415,196 @@ function Gc.moveTo(tx, timeout)
 end
 
 --------------------------------------------------------------------
+-- FARMER (v0.4) — per baris tempat berdiri, siklus per-pohon:
+-- panen ripe -> collect drop (jalan melewati) -> tanam ulang.
+-- Sesudah putaran: tanam tile kosong berpijak lain di baris yang sama,
+-- lalu tunggu & pindai ulang selama toggle masih nyala.
+--------------------------------------------------------------------
+Gc.farmer = {
+    running = false,
+    seedId = nil,
+    harvest = true,
+    plant = true,
+    collect = true,
+    harvestMs = 600,
+    plantMs = 600,
+    status = "-",
+    nHarvest = 0,
+    nPlant = 0,
+}
+local F = Gc.farmer
+
+local function fStatus(s)
+    F.status = s
+    logLine("Farmer: " .. s)
+end
+
+-- Berdiri di samping tile (tx): coba kiri dulu / kanan dulu sesuai posisi.
+local function approachTile(tx)
+    local myTx = Gc.tile()
+    if not myTx then return false end
+    if math.abs(myTx - tx) <= 1 then return true end
+    local first, second = tx - 1, tx + 1
+    if myTx > tx then first, second = tx + 1, tx - 1 end
+    if Gc.moveTo(first) then return true end
+    if not F.running then return false end
+    if Gc.moveTo(second) then return true end
+    return false
+end
+
+local function dropsNear(cx, cy, radius)
+    local out = {}
+    local inst = Gc.refs.drop
+    if inst and type(inst.drops) == "table" then
+        for _, d in pairs(inst.drops) do
+            if type(d) == "table" and type(d.x) == "number" and type(d.y) == "number" then
+                if math.abs(d.x - (cx + 0.5)) <= radius and math.abs(d.y - (cy + 0.5)) <= 2 then
+                    out[#out + 1] = d
+                end
+            end
+        end
+    end
+    return out
+end
+
+local function collectAround(tx, ty)
+    local drops = dropsNear(tx, ty, 3)
+    for _, d in ipairs(drops) do
+        if not F.running then return end
+        local dtx = math.floor(d.x - 0.5)
+        if Gc.tile() ~= dtx then Gc.moveTo(dtx) end
+        task.wait(0.25)
+    end
+end
+
+local function seedAssigned(id)
+    local qb = Gc.refs.qb
+    if not qb then return false end
+    local assigned = rawget(qb, "assigned") or {}
+    for i = 1, 4 do if assigned[i] == id then return true end end
+    return false
+end
+
+function Gc.startFarmer()
+    if F.running then return end
+    if not (Gc.refs.world and Gc.refs.tree and Gc.api.tryBreak) then
+        fStatus("refs belum lengkap — tunggu terhubung dulu")
+        return
+    end
+    if F.plant then
+        if not F.seedId then
+            fStatus("pilih dulu seed untuk ditanam")
+            if Gc.ui.farmerToggle then pcall(function() Gc.ui.farmerToggle:SetValue(false) end) end
+            return
+        end
+        if not seedAssigned(F.seedId) then
+            fStatus("seed " .. tostring(F.seedId) .. " belum di slot cepat — Farmer berhenti (jalur assign belum ada)")
+            if Gc.ui.farmerToggle then pcall(function() Gc.ui.farmerToggle:SetValue(false) end) end
+            return
+        end
+    end
+    F.running = true
+    fStatus("mulai...")
+    task.spawn(function()
+        while F.running and Gc.alive do
+            local _, myTy = Gc.tile()
+            if not myTy then
+                fStatus("posisi belum terbaca, tunggu...")
+                task.wait(2)
+            else
+                local didWork = false
+                -- 1) PANEN pohon ripe di baris ini, per-pohon
+                if F.harvest then
+                    local ripe = {}
+                    for _, t in ipairs(Gc.treesList()) do
+                        if t.ty == myTy and Gc.isRipe(t.rec) == true then ripe[#ripe + 1] = t end
+                    end
+                    local myTx = Gc.tile()
+                    table.sort(ripe, function(a, b) return math.abs(a.tx - (myTx or 0)) < math.abs(b.tx - (myTx or 0)) end)
+                    for _, t in ipairs(ripe) do
+                        if not F.running then break end
+                        fStatus("jalan ke pohon ripe di " .. tostring(t.tx) .. "," .. tostring(t.ty))
+                        if approachTile(t.tx) then
+                            if Gc.selectedId() ~= 18 then Gc.selectId(18) end
+                            fStatus("panen pohon " .. tostring(t.rec.id) .. " di " .. tostring(t.tx) .. "," .. tostring(t.ty))
+                            local okH = Gc.breakTile(t.tx, t.ty)
+                            if okH then
+                                F.nHarvest = F.nHarvest + 1
+                                didWork = true
+                                task.wait(F.harvestMs / 1000)
+                                if F.collect and F.running then
+                                    fStatus("collect drop di sekitar " .. tostring(t.tx))
+                                    collectAround(t.tx, t.ty)
+                                end
+                                if F.plant and F.running and Gc.invCount(F.seedId) > 0 then
+                                    local fgNow = Gc.tileAt(t.tx, t.ty)
+                                    if fgNow == 0 then
+                                        fStatus("tanam ulang " .. tostring(F.seedId) .. " di " .. tostring(t.tx) .. "," .. tostring(t.ty))
+                                        local okP = Gc.plantTile(t.tx, t.ty, F.seedId)
+                                        if okP then F.nPlant = F.nPlant + 1 end
+                                        task.wait(F.plantMs / 1000)
+                                    end
+                                end
+                            else
+                                fStatus("panen gagal di " .. tostring(t.tx) .. "," .. tostring(t.ty) .. " — lanjut")
+                                task.wait(0.5)
+                            end
+                        else
+                            fStatus("pohon di " .. tostring(t.tx) .. " tidak terjangkau — lewati")
+                        end
+                    end
+                end
+                -- 2) TANAM tile kosong berpijak lain di baris ini
+                if F.running and F.plant and F.seedId and Gc.invCount(F.seedId) > 0 then
+                    local myTx2 = Gc.tile()
+                    local empties = {}
+                    for tx = 0, 99 do
+                        local fgE = Gc.tileAt(tx, myTy)
+                        if fgE == 0 then
+                            local fgBelow = Gc.tileAt(tx, myTy + 1)
+                            local _, treeThere = Gc.treeAt(tx, myTy)
+                            if fgBelow ~= 0 and not treeThere then empties[#empties + 1] = tx end
+                        end
+                    end
+                    table.sort(empties, function(a, b) return math.abs(a - (myTx2 or 0)) < math.abs(b - (myTx2 or 0)) end)
+                    for _, tx in ipairs(empties) do
+                        if not F.running then break end
+                        if Gc.invCount(F.seedId) <= 0 then
+                            fStatus("stok seed habis")
+                            break
+                        end
+                        if approachTile(tx) then
+                            fStatus("tanam " .. tostring(F.seedId) .. " di lahan kosong " .. tostring(tx) .. "," .. tostring(myTy))
+                            local okP = Gc.plantTile(tx, myTy, F.seedId)
+                            if okP then
+                                F.nPlant = F.nPlant + 1
+                                didWork = true
+                            end
+                            task.wait(F.plantMs / 1000)
+                        end
+                    end
+                end
+                if F.running and not didWork then
+                    fStatus("tidak ada pohon ripe — menunggu & pindai ulang (panen " .. tostring(F.nHarvest) .. ", tanam " .. tostring(F.nPlant) .. ")")
+                    local w = 0
+                    while F.running and w < 5 do task.wait(1) w = w + 1 end
+                elseif F.running then
+                    fStatus("putaran selesai (panen " .. tostring(F.nHarvest) .. ", tanam " .. tostring(F.nPlant) .. ") — pindai ulang")
+                    task.wait(1)
+                end
+            end
+        end
+        fStatus("berhenti (panen " .. tostring(F.nHarvest) .. ", tanam " .. tostring(F.nPlant) .. ")")
+    end)
+end
+
+function Gc.stopFarmer()
+    if not F.running then return end
+    F.running = false
+    Gc.stopMove()
+end
+
+--------------------------------------------------------------------
 -- TEKS STATUS (dipakai WindUI & panel fallback)
 --------------------------------------------------------------------
 local function fmtN(n)
@@ -480,6 +698,14 @@ local function buildWindUI(WindUI)
         local ok, tab = pcall(function() return parent:Tab({ Title = title, Icon = icon }) end)
         if ok and tab then return tab end
         return Window:Tab({ Title = title })
+    end
+    local function box(tab, title, opened)
+        local ok, sec = pcall(function()
+            return tab:Section({ Title = title, Box = true, BoxBorder = true, Opened = opened == true })
+        end)
+        if ok and type(sec) == "table" and type(sec.Toggle) == "function" then return sec end
+        pcall(function() tab:Section({ Title = title }) end)
+        return tab
     end
     local function notify(title, content)
         pcall(function() WindUI:Notify({ Title = title, Content = content, Duration = 3, Icon = "info" }) end)
@@ -622,6 +848,95 @@ local function buildWindUI(WindUI)
         })
     end)
 
+    -- TAB FARMER ------------------------------------------------------------
+    local farmerTab = makeTab("Farmer", "tractor", "farm")
+    local fBoxCtl = box(farmerTab, "Kontrol", true)
+    local fBoxSeed = box(farmerTab, "Seed", true)
+    local fBoxSpeed = box(farmerTab, "Kecepatan", false)
+    safeUi(function()
+        Gc.ui.farmerStatus = farmerTab:Paragraph({ Title = "Status Farmer", Desc = "-" })
+    end)
+    safeUi(function()
+        Gc.ui.farmerToggle = fBoxCtl:Toggle({
+            Title = "Jalankan Farmer",
+            Desc = "Panen pohon siap & tanam seed otomatis (baris tempat berdiri)",
+            Value = false,
+            Callback = function(on)
+                if on then Gc.startFarmer() else Gc.stopFarmer() end
+            end,
+        })
+    end)
+    safeUi(function()
+        fBoxCtl:Toggle({
+            Title = "Auto Harvest",
+            Desc = "Hanya pohon yang sudah siap (ripe)",
+            Value = F.harvest,
+            Callback = function(on) F.harvest = on end,
+        })
+    end)
+    safeUi(function()
+        fBoxCtl:Toggle({
+            Title = "Auto Plant",
+            Desc = "Tanam ulang bekas panen + tile kosong berpijak di baris yang sama",
+            Value = F.plant,
+            Callback = function(on) F.plant = on end,
+        })
+    end)
+    safeUi(function()
+        fBoxCtl:Toggle({
+            Title = "Auto Collect",
+            Desc = "Jalan melewati drop sesudah panen (magnet)",
+            Value = F.collect,
+            Callback = function(on) F.collect = on end,
+        })
+    end)
+    safeUi(function()
+        Gc.ui.seedDropdown = fBoxSeed:Dropdown({
+            Title = "Seed untuk ditanam",
+            Desc = "Hanya seed yang ada di inventori",
+            Values = { "(memuat...)" },
+            Callback = function(opt)
+                local id = tonumber(string.match(opt or "", "%[(%d+)%]$"))
+                if id then
+                    F.seedId = id
+                    logLine("Farmer: seed dipilih " .. tostring(id) .. " " .. Gc.itemName(id))
+                end
+            end,
+        })
+    end)
+    safeUi(function()
+        fBoxSeed:Button({
+            Title = "Refresh daftar seed",
+            Callback = function()
+                if Gc.populateSeeds then Gc.populateSeeds() end
+            end,
+        })
+    end)
+    safeUi(function()
+        fBoxSpeed:Slider({
+            Title = "Speed Harvest (ms)",
+            Desc = "Jeda setelah tiap panen",
+            Step = 10,
+            Value = { Min = 140, Max = 2000, Default = F.harvestMs },
+            Callback = function(v)
+                v = tonumber(v)
+                if v then F.harvestMs = math.floor(v) end
+            end,
+        })
+    end)
+    safeUi(function()
+        fBoxSpeed:Slider({
+            Title = "Speed Plant (ms)",
+            Desc = "Jeda setelah tiap tanam seed",
+            Step = 10,
+            Value = { Min = 140, Max = 2000, Default = F.plantMs },
+            Callback = function(v)
+                v = tonumber(v)
+                if v then F.plantMs = math.floor(v) end
+            end,
+        })
+    end)
+
     -- TAB SETELAN -----------------------------------------------------------
     local setTab = makeTab("Setelan", "settings", "setel")
     safeUi(function()
@@ -707,8 +1022,31 @@ end
 
 function logLineSilent(_) end
 
+-- Isi dropdown seed Farmer dari inventory (seed yang berstok saja).
+function Gc.populateSeeds()
+    local dd = Gc.ui.seedDropdown
+    if not dd then return end
+    local values = {}
+    local inv = Gc.refs.inv
+    if inv and inv.order then
+        for _, id in ipairs(inv.order) do
+            local e = Gc.itemEntry(id)
+            if e and e.kind == "seed" and Gc.invCount(id) > 0 then
+                values[#values + 1] = tostring(e.name) .. " [" .. tostring(id) .. "]"
+            end
+        end
+    end
+    if #values == 0 then values = { "(tidak ada seed)" } end
+    local ok = pcall(function() dd:Refresh(values) end)
+    if not ok then
+        pcall(function() dd:SetValues(values) end)
+    end
+    logLine("Daftar seed Farmer diperbarui (" .. tostring(#values) .. " pilihan)")
+end
+
 function Gc.unload()
     Gc.alive = false
+    Gc.stopFarmer()
     Gc.stopMove()
     if Window then pcall(function() Window:Destroy() end) Window = nil end
     if fallbackGui then pcall(function() fallbackGui:Destroy() end) fallbackGui = nil end
@@ -756,6 +1094,7 @@ task.spawn(function()
     end
     if Gc.refs.world then
         logLine("Terhubung. Status hidup.")
+        if Gc.populateSeeds then Gc.populateSeeds() end
         if Gc.ui.notify then Gc.ui.notify("GrowCity", "Terhubung ke " .. tostring(Gc.refs.world.name) .. " — semua refs OK.") end
     else
         logLine("Refs belum lengkap — pakai tombol Scan Ulang sesudah masuk world.")
@@ -769,6 +1108,11 @@ task.spawn(function()
         if ok then
             if Gc.ui.status then pcall(function() Gc.ui.status:SetDesc(txt) end) end
             if fallbackLabel and fallbackGui and fallbackGui.Parent then fallbackLabel.Text = txt end
+        end
+        if Gc.ui.farmerStatus then
+            local fTxt = F.status .. " | Panen: " .. tostring(F.nHarvest) .. " | Tanam: " .. tostring(F.nPlant)
+                .. " | Seed: " .. (F.seedId and (tostring(F.seedId) .. " " .. Gc.itemName(F.seedId) .. " (stok " .. tostring(Gc.invCount(F.seedId)) .. ")") or "-")
+            pcall(function() Gc.ui.farmerStatus:SetDesc(fTxt) end)
         end
         watch = watch + 1
         if watch >= 6 then

@@ -3212,6 +3212,7 @@ local function farmLoop(runId)
         if State.Broken > gcBroken0 and Drops.list and (State.AutoCollect or State.Override) and not State.DropPause then
             Drops.waitSpawn(tiles)
             Drops.touchAll(tiles, px, py)
+            Drops.jumpCollect(8)
             pcall(Move.fetchDrops, function() return State.Running and alive() end, 6, nil, 12)
         end
 
@@ -4325,6 +4326,90 @@ end
 
 function Drops.touch(t, hx, hy)
     return Drops.touchAll({ t }, hx, hy)
+end
+
+-- GrowCity (GC v1.0.17): drop yang melayang DI ATAS kepala tidak keambil
+-- hanya dengan jalan lewat di bawahnya — badan harus LOMPAT menembus tile
+-- drop itu. Cari drop di atas kepala dalam jangkauan dekat, jalan ke
+-- kolomnya, lompat sambil geser ke tengah kolom, lalu verifikasi drop-nya
+-- hilang. Maks 3 lompatan per drop; drop yang tetap gagal dilewati dulu.
+function Drops.jumpCollect(maxSec)
+    local list = Drops.list
+    if not list or not moveControlOk() then return 0 end
+    local got, t0 = 0, os.clock()
+    local tried = {}
+    local was = AutoInput.active
+    AutoInput.active = true
+    while alive() and os.clock() - t0 < (maxSec or 8) do
+        local s = playerState()
+        if not s or s.dead then break end
+        if not s.grounded then
+            task.wait(0.05)
+            continue
+        end
+        local cy = s.y - 0.475
+        local best, bd = nil, nil
+        for _, d in ipairs(list) do
+            if type(d) == "table" and type(d.x) == "number" and type(d.y) == "number"
+                and (d.n or 0) > 0 and d.armed ~= false and not d.taking
+                and not (d.uid and tried[d.uid]) then
+                local dx, dy = d.x - s.x, d.y - cy
+                if abs(dx) <= 2.2 and dy < -0.85 and dy > -2.8 then
+                    local dd = abs(dx) + abs(dy)
+                    if not bd or dd < bd then best, bd = d, dd end
+                end
+            end
+        end
+        if not best then break end
+        local tx = floor(best.x) + 0.5
+        local ok = false
+        for _ = 1, 3 do
+            if not alive() then break end
+            -- jalan ke tengah kolom drop
+            local t1 = os.clock()
+            while alive() and os.clock() - t1 < 0.9 do
+                local c = playerState()
+                if not c or c.dead then break end
+                steerX(c, tx, 0.08)
+                if c.grounded and abs(c.x - tx) <= 0.18 and abs(c.vx or 0) < 1.5 then break end
+                task.wait()
+            end
+            AutoInput.left, AutoInput.right = false, false
+            -- lompat: tahan sebentar sambil geser ke tengah kolom drop
+            AutoInput.jump = true
+            local t2 = os.clock()
+            while alive() and os.clock() - t2 < 0.3 do
+                local c = playerState()
+                if not c or c.dead then break end
+                steerX(c, tx, 0.08)
+                task.wait()
+            end
+            AutoInput.jump = false
+            AutoInput.left, AutoInput.right = false, false
+            -- tunggu mendarat
+            local t3 = os.clock()
+            while alive() and os.clock() - t3 < 1.2 do
+                local c = playerState()
+                if not c or c.dead then break end
+                if c.grounded and os.clock() - t3 > 0.25 then break end
+                task.wait()
+            end
+            task.wait(0.1)
+            if not table.find(list, best) or (best.n or 0) <= 0 then
+                ok = true
+                break
+            end
+            if not alive() then break end
+        end
+        if ok then
+            got += 1
+        elseif best.uid then
+            tried[best.uid] = true
+        end
+    end
+    AutoInput.jump, AutoInput.left, AutoInput.right = false, false, false
+    AutoInput.active = was
+    return got
 end
 
 -- Tile yang barusan pecah: drop-nya datang dari server (sesuai ping). Tunggu sampai drop baru
@@ -5555,6 +5640,7 @@ local function farmerWorkInReach(s)
         FC.status("Ambil hasil panen...")
         task.wait(0.25) -- drop panen muncul sedikit terlambat
         if not FC.run() or not alive() then return done end
+        Drops.jumpCollect(6) -- GrowCity: drop panen yang melayang di atas kepala dilompati dulu
         -- susuri baris ini sampai drop terjauh (terambil sambil lewat, tanpa berhenti)
         -- GrowCity (GC v1.0.16): drop panen melayang & menyebar 1-2 tile dari
         -- baris kerja, jadi pita barisnya dilebarkan (1.6 -> 2.6) supaya hasil
@@ -6498,6 +6584,7 @@ local function pabrikBreak(o)
             end
             Drops.waitSpawn(tiles)
             Drops.touchAll(tiles, px, py)
+            Drops.jumpCollect(8)
             local z = Pabrik.Zone
             if z and z.world ~= (Refs.World and rawget(Refs.World, "name")) then z = nil end
             pcall(Move.fetchDrops, function() return o.live() end, 5, function(d)
@@ -9171,7 +9258,7 @@ BootMark("F: mau bikin window")
 local Window = I18N.wrap(WindUI:CreateWindow({
     Title = "GrowCity",
     Icon = "sprout",
-    Author = "GC v1.0.16 | Tester",
+    Author = "GC v1.0.17 | Tester",
     Folder = "KzoyzCity",
     Size = UDim2.fromOffset(640, 380),
     Theme = "Dark",

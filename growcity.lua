@@ -1,4 +1,8 @@
--- GrowCity v0.4.0 (Jalur Restart) — INTI + WINDUI + NAVIGASI + FARMER
+-- GrowCity v0.5.0 (Jalur Restart) — SELECT BEBAS (ASSIGN) + FARMER BEBAS SEED
+-- v0.5.0: Gc.selectId naik kelas — item yang belum di slot cepat
+-- di-ASSIGN otomatis (qb:assign(id, nil), terbukti R14: menimpa slot
+-- aktif & langsung terpilih; ada verifikasi + 1x retry buat throttle
+-- ±0,5 dtk). Farmer tidak lagi menolak seed yang belum assigned.
 -- v0.4.0: Tab Farmer (gaya Farmer k.lua): panen pohon RIPE saja
 -- (isRipe game, terbukti R13) -> collect drop dengan jalan melewati
 -- (magnet) -> tanam ulang + tanam tile kosong berpijak di baris yang
@@ -24,7 +28,7 @@
 -- Folder config in-game proyek ini: KzoyzCity.
 
 local Gc = {}
-Gc.version = "0.4.0"
+Gc.version = "0.5.0"
 Gc.alive = true
 Gc.refs = {}
 Gc.api = {}
@@ -201,7 +205,30 @@ function Gc.selectedId()
     return nil
 end
 
--- Pilih item yang SUDAH assigned di slot cepat (jalur step, terbukti R10/R11).
+-- Assign item ke slot cepat (jalur tap backpack, terbukti R14):
+-- qb:assign(id, nil) menimpa slot index aktif & langsung memilihnya.
+-- Ada kemungkinan throttle ±0,5 dtk -> verifikasi + 1x retry.
+function Gc.assignId(id)
+    local qb = Gc.refs.qb
+    local cls = Gc.refs.qbClass
+    if not qb or not cls or type(cls.assign) ~= "function" then
+        return false, "assign tidak tersedia"
+    end
+    if Gc.invCount(id) <= 0 then
+        return false, "item " .. tostring(id) .. " tidak ada di inventory"
+    end
+    for attempt = 1, 2 do
+        local ok, err = pcall(cls.assign, qb, id, nil)
+        if not ok then return false, "assign error: " .. tostring(err) end
+        task.wait(0.4)
+        if Gc.selectedId() == id then return true end
+        task.wait(0.6) -- jeda throttle sebelum percobaan kedua
+    end
+    return false, "assign tidak mengubah pilihan ke " .. tostring(id)
+end
+
+-- Pilih item APA PUN dari inventory: assigned -> step (R10/R11);
+-- belum assigned -> assign dulu (R14), sesudahnya pasti terpilih.
 function Gc.selectId(id)
     local qb = Gc.refs.qb
     if not qb then return false, "quickbar belum ketemu" end
@@ -209,7 +236,9 @@ function Gc.selectId(id)
     local assigned = rawget(qb, "assigned") or {}
     local found = false
     for i = 1, 4 do if assigned[i] == id then found = true break end end
-    if not found then return false, "item " .. tostring(id) .. " tidak di slot cepat" end
+    if not found then
+        return Gc.assignId(id)
+    end
     for _ = 1, 6 do
         local ok = pcall(qb.step, qb, 1)
         if not ok then return false, "step error" end
@@ -217,6 +246,17 @@ function Gc.selectId(id)
         if Gc.selectedId() == id then return true end
     end
     return false, "selectedId tidak mencapai " .. tostring(id)
+end
+
+-- Cari id pertama di inventory (assigned atau tidak) yang cocok predikat.
+function Gc.findInventory(pred)
+    local inv = Gc.refs.inv
+    if not inv or type(inv.order) ~= "table" then return Gc.findAssigned(pred) end
+    for _, id in ipairs(inv.order) do
+        local e = Gc.itemEntry(id)
+        if e and Gc.invCount(id) > 0 and pred(e, id) then return id end
+    end
+    return nil
 end
 
 -- Cari id assigned pertama yang cocok dengan predikat (buat tombol tes).
@@ -289,7 +329,7 @@ function Gc.breakTile(tx, ty)
     return false, "tile tidak berubah sesudah " .. tostring(maxHits) .. " pukulan"
 end
 
--- Tanam seed (harus assigned) di tile tabel (tx,ty). Terbukti R10.
+-- Tanam seed di tile tabel (tx,ty); seed dipilih via selectId (bebas). R10.
 function Gc.plantTile(tx, ty, seedId)
     local fn = Gc.api.tryPlant
     if not fn then return false, "tryPlant belum ketemu" end
@@ -304,7 +344,7 @@ function Gc.plantTile(tx, ty, seedId)
     return false, "pohon tidak muncul di target"
 end
 
--- Taruh block (harus assigned) di tile tabel (tx,ty). Terbukti R11 (fg).
+-- Taruh block di tile tabel (tx,ty); block dipilih via selectId (bebas). R11.
 function Gc.placeTile(tx, ty, id)
     local fn = Gc.api.tryPlace
     if not fn then return false, "tryPlace belum ketemu" end
@@ -477,14 +517,6 @@ local function collectAround(tx, ty)
     end
 end
 
-local function seedAssigned(id)
-    local qb = Gc.refs.qb
-    if not qb then return false end
-    local assigned = rawget(qb, "assigned") or {}
-    for i = 1, 4 do if assigned[i] == id then return true end end
-    return false
-end
-
 function Gc.startFarmer()
     if F.running then return end
     if not (Gc.refs.world and Gc.refs.tree and Gc.api.tryBreak) then
@@ -497,11 +529,19 @@ function Gc.startFarmer()
             if Gc.ui.farmerToggle then pcall(function() Gc.ui.farmerToggle:SetValue(false) end) end
             return
         end
-        if not seedAssigned(F.seedId) then
-            fStatus("seed " .. tostring(F.seedId) .. " belum di slot cepat — Farmer berhenti (jalur assign belum ada)")
+        if Gc.invCount(F.seedId) <= 0 then
+            fStatus("stok seed " .. tostring(F.seedId) .. " habis — Farmer berhenti")
             if Gc.ui.farmerToggle then pcall(function() Gc.ui.farmerToggle:SetValue(false) end) end
             return
         end
+        -- Seed bebas: assign otomatis kalau belum di slot cepat (R14).
+        local okSel, errSel = Gc.selectId(F.seedId)
+        if not okSel then
+            fStatus("gagal memilih seed: " .. tostring(errSel))
+            if Gc.ui.farmerToggle then pcall(function() Gc.ui.farmerToggle:SetValue(false) end) end
+            return
+        end
+        fStatus("seed " .. tostring(F.seedId) .. " " .. Gc.itemName(F.seedId) .. " siap di slot cepat")
     end
     F.running = true
     fStatus("mulai...")
@@ -775,12 +815,12 @@ local function buildWindUI(WindUI)
     safeUi(function()
         testTab:Button({
             Title = "Tanam Seed di Tile Kanan",
-            Desc = "Seed assigned pertama yang berstok (jalur step + tryPlant)",
+            Desc = "Seed pertama yang berstok di inventory (selectId bebas: step/assign + tryPlant)",
             Callback = function()
                 local tx, ty = rightTile()
                 if not tx then setTestResult("posisi belum terbaca") return end
-                local seedId = Gc.findAssigned(function(e) return e.kind == "seed" end)
-                if not seedId then setTestResult("tidak ada seed assigned yang berstok") return end
+                local seedId = Gc.findInventory(function(e) return e.kind == "seed" end)
+                if not seedId then setTestResult("tidak ada seed berstok di inventory") return end
                 setTestResult("menanam seed " .. tostring(seedId) .. " di " .. tostring(tx) .. "," .. tostring(ty) .. "...")
                 local ok, err = Gc.plantTile(tx, ty, seedId)
                 setTestResult(ok and ("BERHASIL: seed " .. tostring(seedId) .. " tertanam") or ("GAGAL: " .. tostring(err)))
@@ -790,12 +830,12 @@ local function buildWindUI(WindUI)
     safeUi(function()
         testTab:Button({
             Title = "Taruh Block di Tile Kanan",
-            Desc = "Block foreground assigned pertama yang berstok (jalur step + tryPlace)",
+            Desc = "Block foreground pertama yang berstok di inventory (selectId bebas: step/assign + tryPlace)",
             Callback = function()
                 local tx, ty = rightTile()
                 if not tx then setTestResult("posisi belum terbaca") return end
-                local blkId = Gc.findAssigned(function(e) return e.kind ~= "seed" and e.kind ~= "tool" and e.background ~= true end)
-                if not blkId then setTestResult("tidak ada block fg assigned yang berstok") return end
+                local blkId = Gc.findInventory(function(e) return e.kind ~= "seed" and e.kind ~= "tool" and e.background ~= true end)
+                if not blkId then setTestResult("tidak ada block fg berstok di inventory") return end
                 setTestResult("menaruh block " .. tostring(blkId) .. " di " .. tostring(tx) .. "," .. tostring(ty) .. "...")
                 local ok, err = Gc.placeTile(tx, ty, blkId)
                 setTestResult(ok and ("BERHASIL: block " .. tostring(blkId) .. " terpasang") or ("GAGAL: " .. tostring(err)))

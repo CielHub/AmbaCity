@@ -3133,6 +3133,7 @@ local function farmLoop(runId)
             end
         end
 
+        local gcBroken0 = State.Broken -- GrowCity: penanda buat sapuan collect sesudah break (di bawah)
         -- 2) Pukul tile sampai habis (block depan lalu background).
         --    Server hanya terima 1 pukulan tiap ~0.22 detik (tangan biasa), jadi multi target
         --    = beberapa tile dipukul BERGANTIAN (sama seperti 2 jari). Semua tile benar-benar pecah.
@@ -3199,6 +3200,19 @@ local function farmLoop(runId)
                 -- drop diambil otomatis oleh collector cepat
                 if broke and State.AfterBreakMs > 0 then task.wait(State.AfterBreakMs / 1000) end
             end
+        end
+
+        -- GrowCity (GC v1.0.16): drop di game ini TIDAK jatuh ke badan — dia
+        -- melayang & menyebar di sekitar tile asal, jadi "collector cepat"
+        -- ala Growlock tidak pernah dapat apa-apa. Setiap habis memecah,
+        -- kumpulkan dulu sebelum putaran berikutnya: tunggu drop muncul,
+        -- sapu tile grid, lalu datangi semua drop di sekitarnya (fetchDrops
+        -- sudah mengecualikan titik drop Pabrik sendiri). Berlaku buat
+        -- Auto Farm & sesi break Pabrik (dua-duanya lewat farmLoop ini).
+        if State.Broken > gcBroken0 and Drops.list and (State.AutoCollect or State.Override) and not State.DropPause then
+            Drops.waitSpawn(tiles)
+            Drops.touchAll(tiles, px, py)
+            pcall(Move.fetchDrops, function() return State.Running and alive() end, 6, nil, 12)
         end
 
         if not State.Running or not alive() then break end
@@ -5542,7 +5556,10 @@ local function farmerWorkInReach(s)
         task.wait(0.25) -- drop panen muncul sedikit terlambat
         if not FC.run() or not alive() then return done end
         -- susuri baris ini sampai drop terjauh (terambil sambil lewat, tanpa berhenti)
-        if Move.fetchDrops(FC.run, 8, function(d) return abs(d.y - cy) <= 1.6 end, 10) > 0 then return done end
+        -- GrowCity (GC v1.0.16): drop panen melayang & menyebar 1-2 tile dari
+        -- baris kerja, jadi pita barisnya dilebarkan (1.6 -> 2.6) supaya hasil
+        -- panen Farmer/Pabrik benar-benar terjemput, bukan cuma yang sejajar.
+        if Move.fetchDrops(FC.run, 8, function(d) return abs(d.y - cy) <= 2.6 end, 10) > 0 then return done end
     end
     for _, t in ipairs(plant) do
         if not FC.run() or not alive() then return done end
@@ -6466,6 +6483,28 @@ local function pabrikBreak(o)
     Pabrik.Status = "Break " .. itemName(o.block) .. " di posisi pabrik"
     local ok, e = pcall(farmLoop, id)
     if not ok then warn("[GrowCity] Pabrik break error: " .. tostring(e)) end
+    -- GrowCity (GC v1.0.16): sesi break selesai -> kumpulkan DULU semua drop
+    -- hasil pecahan sebelum Pabrik lanjut ke proses berikutnya. Sapuan grid
+    -- (touchAll) mendatangi tile break satu-satu (lompat untuk baris atas),
+    -- lalu fetchDrops menyusuri sisa drop yang memantul keluar tile di
+    -- sekitar posisi break. Titik drop pabrik (Pabrik.Zone) tidak dijemput.
+    if Drops.list and o.live() then
+        local px, py = getPlayerTile()
+        if px then
+            Pabrik.Status = "Mengumpulkan drop hasil break"
+            local tiles = {}
+            for _, o2 in ipairs(sortedOffsets()) do
+                tiles[#tiles + 1] = { x = px + o2[1], y = py + o2[2] }
+            end
+            Drops.waitSpawn(tiles)
+            Drops.touchAll(tiles, px, py)
+            local z = Pabrik.Zone
+            if z and z.world ~= (Refs.World and rawget(Refs.World, "name")) then z = nil end
+            pcall(Move.fetchDrops, function() return o.live() end, 5, function(d)
+                return not (z and math.abs(d.x - z.x) <= 2.5 and math.abs(d.y - z.y) <= 2.5)
+            end, 15)
+        end
+    end
     State.Running = false
     State.Override = nil
     State.Quiet = false
@@ -9132,7 +9171,7 @@ BootMark("F: mau bikin window")
 local Window = I18N.wrap(WindUI:CreateWindow({
     Title = "GrowCity",
     Icon = "sprout",
-    Author = "GC v1.0.15 | Tester",
+    Author = "GC v1.0.16 | Tester",
     Folder = "KzoyzCity",
     Size = UDim2.fromOffset(640, 380),
     Theme = "Dark",

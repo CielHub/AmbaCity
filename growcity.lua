@@ -1,4 +1,9 @@
--- GrowCity v0.5.0 (Jalur Restart) — SELECT BEBAS (ASSIGN) + FARMER BEBAS SEED
+-- GrowCity v0.6.0 (Jalur Restart) — NAVIGASI A* + FARMER MULTI-BARIS
+-- v0.6.0: pathfinding di atas graf "tile berdiri" (stance) — gerakan
+-- jalan / jatuh lewat tepi / lompat naik 1 / tembus one-way ke atas
+-- (model dari R15) — dieksekusi per segmen (moveTo + lompat terjadwal,
+-- replan maks 3x). Farmer memakai navigateTo: panen & tanam di SEMUA
+-- baris, bukan cuma baris tempat berdiri.
 -- v0.5.0: Gc.selectId naik kelas — item yang belum di slot cepat
 -- di-ASSIGN otomatis (qb:assign(id, nil), terbukti R14: menimpa slot
 -- aktif & langsung terpilih; ada verifikasi + 1x retry buat throttle
@@ -28,7 +33,7 @@
 -- Folder config in-game proyek ini: KzoyzCity.
 
 local Gc = {}
-Gc.version = "0.5.0"
+Gc.version = "0.6.0"
 Gc.alive = true
 Gc.refs = {}
 Gc.api = {}
@@ -455,10 +460,220 @@ function Gc.moveTo(tx, timeout)
 end
 
 --------------------------------------------------------------------
--- FARMER (v0.4) — per baris tempat berdiri, siklus per-pohon:
+-- PATHFINDING A* DI ATAS GRAF STANCE (v0.6, model dari R15)
+-- Stance = tile badan (x,y) yang bisa dipijak: tile (x,y+1) adalah
+-- ground (fg solid ATAU one-way/platform) dan tile badan tidak solid.
+-- Gerakan: jalan (selevel), jatuh (lewat tepi ke stance di bawah),
+-- lompat naik 1 (tangga diagonal / lewat lubang / tembus one-way).
+--------------------------------------------------------------------
+local function navEntry(id)
+    return Gc.itemEntry(id)
+end
+local function navSolid(tx, ty)
+    if tx < 0 or tx > 99 or ty < 0 or ty > 59 then return true end
+    local fg = Gc.tileAt(tx, ty)
+    if fg == 0 then return false end
+    local e = navEntry(fg)
+    if e and e.solid ~= nil then return e.solid == true end
+    return true
+end
+local function navOneWay(tx, ty)
+    if tx < 0 or tx > 99 or ty < 0 or ty > 59 then return false end
+    local fg = Gc.tileAt(tx, ty)
+    if fg == 0 then return false end
+    local e = navEntry(fg)
+    if e and (e.oneWay == true or e.platform == true) then return true end
+    return false
+end
+local function navGround(tx, ty) -- tile ini bisa jadi lantai pijakan
+    return navSolid(tx, ty) or navOneWay(tx, ty)
+end
+local function navStance(tx, ty) -- pemain bisa berdiri dengan badan di (tx,ty)
+    if tx < 0 or tx > 99 or ty < 1 or ty > 58 then return false end
+    if navSolid(tx, ty) then return false end
+    return navGround(tx, ty + 1)
+end
+
+function Gc.findPath(sx, sy, tx, ty)
+    if not navStance(tx, ty) then return nil end
+    if not navStance(sx, sy) then return nil end
+    local function key(x, y) return y * 100 + x end
+    local open = { { x = sx, y = sy, g = 0, f = 0 } }
+    local came = {}
+    local gScore = { [key(sx, sy)] = 0 }
+    local closed = {}
+    local function heur(x, y) return math.abs(x - tx) + math.abs(y - ty) * 2 end
+    local function neighbors(x, y)
+        local out = {}
+        for _, dir in ipairs({ 1, -1 }) do
+            local nx = x + dir
+            -- jalan selevel
+            if navStance(nx, y) then
+                out[#out + 1] = { x = nx, y = y, c = 1 }
+            elseif navGround(nx, y + 1) == false then
+                -- jatuh: jalan melewati tepi, cari stance pendaratan di kolom nx
+                for fy = y + 1, 58 do
+                    if navStance(nx, fy) then
+                        out[#out + 1] = { x = nx, y = fy, c = 1 + (fy - y) * 0.3 }
+                        break
+                    end
+                    if navSolid(nx, fy) then break end
+                end
+            end
+            -- lompat naik 1: tangga diagonal (ground di (nx, y) = undakan)
+            if navGround(nx, y) and not navSolid(nx, y - 1) and not navSolid(x, y - 1) and navStance(nx, y - 1) then
+                out[#out + 1] = { x = nx, y = y - 1, c = 2 }
+            end
+            -- lompat lewat lubang di atas kepala -> mendarat di lantai atas sebelah
+            if not navSolid(x, y - 1) and not navGround(x, y - 1) and navStance(nx, y - 2) then
+                out[#out + 1] = { x = nx, y = y - 2, c = 2.5 }
+            end
+            -- tembus one-way di atas -> berdiri di atasnya (lurus / diagonal)
+            if navOneWay(nx, y - 1) and navStance(nx, y - 2) then
+                out[#out + 1] = { x = nx, y = y - 2, c = 2 }
+            end
+        end
+        if navOneWay(x, y - 1) and navStance(x, y - 2) then
+            out[#out + 1] = { x = x, y = y - 2, c = 2 }
+        end
+        return out
+    end
+    local guard = 0
+    while #open > 0 and guard < 20000 do
+        guard = guard + 1
+        local bi, cur = 1, open[1]
+        for i = 2, #open do
+            if open[i].f < cur.f then bi, cur = i, open[i] end
+        end
+        table.remove(open, bi)
+        local ck = key(cur.x, cur.y)
+        if not closed[ck] then
+            closed[ck] = true
+            if cur.x == tx and cur.y == ty then
+                local path = {}
+                local cx, cy = tx, ty
+                while cx and cy do
+                    table.insert(path, 1, { x = cx, y = cy })
+                    local p = came[key(cx, cy)]
+                    cx, cy = p and p.x, p and p.y
+                end
+                return path
+            end
+            for _, nb in ipairs(neighbors(cur.x, cur.y)) do
+                local nk = key(nb.x, nb.y)
+                local ng = cur.g + nb.c
+                if not gScore[nk] or ng < gScore[nk] then
+                    gScore[nk] = ng
+                    came[nk] = { x = cur.x, y = cur.y }
+                    open[#open + 1] = { x = nb.x, y = nb.y, g = ng, f = ng + heur(nb.x, nb.y) }
+                end
+            end
+        end
+    end
+    return nil
+end
+
+-- Lompat ke stance 1 tingkat di atas (target bersebelahan / lurus).
+local function jumpToStance(target)
+    local myTx = Gc.tile()
+    if not myTx then return false end
+    local dir = target.x - myTx
+    local dirName = nil
+    if dir > 0 then dirName = "D" elseif dir < 0 then dirName = "A" end
+    if dirName then pressKey(dirName) end
+    local deadline = os.clock() + 1.8
+    local jumped = false
+    while Gc.alive and not Gc.navCancel and os.clock() < deadline do
+        local px, py = Gc.pos()
+        local cx, cy = Gc.tile()
+        if cx == target.x and cy == target.y then
+            releaseKey()
+            return true
+        end
+        if px and not jumped then
+            local near = (dirName == nil) or math.abs(px - (target.x + 1.0)) < 1.15
+            if near then
+                jumped = true
+                pcall(function() VIM:SendKeyEvent(true, Enum.KeyCode.Space, false, game) end)
+                task.wait(0.15)
+                pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.Space, false, game) end)
+            end
+        end
+        task.wait(0.05)
+    end
+    releaseKey()
+    local cx, cy = Gc.tile()
+    return cx == target.x and cy == target.y
+end
+
+-- Eksekusi satu path: gabung langkah jalan/jatuh jadi lari moveTo,
+-- langkah lompat dieksekusi sendiri. Return true kalau sampai ujung.
+local function executePath(path)
+    local i = 2
+    while i <= #path do
+        if not Gc.alive or Gc.navCancel then return false end
+        local a, b = path[i - 1], path[i]
+        if b.y < a.y then
+            -- lompat
+            if not jumpToStance(b) then return false end
+            task.wait(0.2)
+            i = i + 1
+        else
+            -- jalan/jatuh: perluas lari selama langkah berikutnya bukan lompat
+            local runTarget = b
+            local j = i
+            while j + 1 <= #path and path[j + 1].y >= path[j].y do
+                -- berhenti memperluas kalau arah x berbalik (biar tidak overshoot jatuh)
+                if (path[j + 1].x - path[j].x) * (runTarget.x - a.x) < 0 then break end
+                j = j + 1
+                runTarget = path[j]
+            end
+            local okMove = Gc.moveTo(runTarget.x)
+            if Gc.navCancel then return false end
+            local cx, cy = Gc.tile()
+            if not okMove or cx ~= runTarget.x or cy ~= runTarget.y then
+                return false -- minta replan dari posisi sebenarnya
+            end
+            i = j + 1
+        end
+    end
+    return true
+end
+
+-- Navigasi penuh ke tile badan (tx, ty): A* + eksekusi + replan maks 3x.
+function Gc.navigateTo(tx, ty)
+    Gc.navCancel = false
+    local sx0, sy0 = Gc.tile()
+    if not sx0 then return false, "posisi tidak terbaca" end
+    if sx0 == tx and sy0 == ty then return true end
+    local deadline = os.clock() + 90
+    local replans = 0
+    while Gc.alive and not Gc.navCancel and os.clock() < deadline do
+        local sx, sy = Gc.tile()
+        if sx == tx and sy == ty then releaseKey() return true end
+        local path = Gc.findPath(sx, sy, tx, ty)
+        if not path then
+            return false, "tidak ada jalan ke " .. tostring(tx) .. "," .. tostring(ty)
+        end
+        if executePath(path) then
+            local fx, fy = Gc.tile()
+            if fx == tx and fy == ty then return true end
+        end
+        releaseKey()
+        replans = replans + 1
+        if replans > 3 then return false, "eksekusi jalan gagal sesudah replan 3x" end
+        task.wait(0.3)
+    end
+    releaseKey()
+    if Gc.navCancel then return false, "dibatalkan" end
+    return false, "timeout navigasi"
+end
+
+--------------------------------------------------------------------
+-- FARMER — SEMUA baris (navigasi A*), siklus per-pohon:
 -- panen ripe -> collect drop (jalan melewati) -> tanam ulang.
--- Sesudah putaran: tanam tile kosong berpijak lain di baris yang sama,
--- lalu tunggu & pindai ulang selama toggle masih nyala.
+-- Sesudah putaran: tanam tile kosong berpijak di baris mana pun
+-- (maks 80/putaran), lalu tunggu & pindai ulang selama toggle nyala.
 --------------------------------------------------------------------
 Gc.farmer = {
     running = false,
@@ -471,6 +686,7 @@ Gc.farmer = {
     status = "-",
     nHarvest = 0,
     nPlant = 0,
+    skip = {},
 }
 local F = Gc.farmer
 
@@ -479,18 +695,22 @@ local function fStatus(s)
     logLine("Farmer: " .. s)
 end
 
--- Berdiri di samping tile (tx): coba kiri dulu / kanan dulu sesuai posisi.
-local function approachTile(tx)
-    local myTx = Gc.tile()
+-- Berdiri di samping tile (tx, ty) memakai navigateTo (A* multi-baris).
+-- Coba sisi terdekat dulu; kalau jalannya tidak ada, coba sisi lain.
+local function approachTile(tx, ty)
+    local myTx, myTy = Gc.tile()
     if not myTx then return false end
-    if math.abs(myTx - tx) <= 1 then return true end
+    if myTy == ty and math.abs(myTx - tx) <= 1 then return true end
     local first, second = tx - 1, tx + 1
     if myTx > tx then first, second = tx + 1, tx - 1 end
-    if Gc.moveTo(first) then return true end
+    if navStance(first, ty) and Gc.navigateTo(first, ty) then return true end
     if not F.running then return false end
-    if Gc.moveTo(second) then return true end
+    if navStance(second, ty) and Gc.navigateTo(second, ty) then return true end
+    -- terakhir: berdiri TEPAT di kolom tile-nya (pohon non-solid bisa se-kolom)
+    if navStance(tx, ty) and Gc.navigateTo(tx, ty) then return true end
     return false
 end
+Gc.approachTile = approachTile
 
 local function dropsNear(cx, cy, radius)
     local out = {}
@@ -553,18 +773,23 @@ function Gc.startFarmer()
                 task.wait(2)
             else
                 local didWork = false
-                -- 1) PANEN pohon ripe di baris ini, per-pohon
+                F.skip = {}
+                -- 1) PANEN pohon ripe di SEMUA baris, per-pohon
                 if F.harvest then
                     local ripe = {}
                     for _, t in ipairs(Gc.treesList()) do
-                        if t.ty == myTy and Gc.isRipe(t.rec) == true then ripe[#ripe + 1] = t end
+                        if Gc.isRipe(t.rec) == true then ripe[#ripe + 1] = t end
                     end
                     local myTx = Gc.tile()
-                    table.sort(ripe, function(a, b) return math.abs(a.tx - (myTx or 0)) < math.abs(b.tx - (myTx or 0)) end)
+                    table.sort(ripe, function(a, b)
+                        local da = math.abs(a.ty - myTy) * 8 + math.abs(a.tx - (myTx or 0))
+                        local db = math.abs(b.ty - myTy) * 8 + math.abs(b.tx - (myTx or 0))
+                        return da < db
+                    end)
                     for _, t in ipairs(ripe) do
                         if not F.running then break end
-                        fStatus("jalan ke pohon ripe di " .. tostring(t.tx) .. "," .. tostring(t.ty))
-                        if approachTile(t.tx) then
+                        fStatus("navigasi ke pohon ripe di " .. tostring(t.tx) .. "," .. tostring(t.ty))
+                        if approachTile(t.tx, t.ty) then
                             if Gc.selectedId() ~= 18 then Gc.selectId(18) end
                             fStatus("panen pohon " .. tostring(t.rec.id) .. " di " .. tostring(t.tx) .. "," .. tostring(t.ty))
                             local okH = Gc.breakTile(t.tx, t.ty)
@@ -590,37 +815,50 @@ function Gc.startFarmer()
                                 task.wait(0.5)
                             end
                         else
-                            fStatus("pohon di " .. tostring(t.tx) .. " tidak terjangkau — lewati")
+                            fStatus("pohon di " .. tostring(t.tx) .. "," .. tostring(t.ty) .. " tidak terjangkau — lewati")
+                            F.skip[t.tx .. "," .. t.ty] = true
                         end
                     end
                 end
-                -- 2) TANAM tile kosong berpijak lain di baris ini
+                -- 2) TANAM tile kosong berpijak di SEMUA baris (maks 80/putaran)
                 if F.running and F.plant and F.seedId and Gc.invCount(F.seedId) > 0 then
                     local myTx2 = Gc.tile()
                     local empties = {}
-                    for tx = 0, 99 do
-                        local fgE = Gc.tileAt(tx, myTy)
-                        if fgE == 0 then
-                            local fgBelow = Gc.tileAt(tx, myTy + 1)
-                            local _, treeThere = Gc.treeAt(tx, myTy)
-                            if fgBelow ~= 0 and not treeThere then empties[#empties + 1] = tx end
+                    for ty2 = 1, 58 do
+                        for tx = 0, 99 do
+                            local fgE = Gc.tileAt(tx, ty2)
+                            if fgE == 0 and navGround(tx, ty2 + 1) then
+                                local _, treeThere = Gc.treeAt(tx, ty2)
+                                if not treeThere and not F.skip[tx .. "," .. ty2] then
+                                    empties[#empties + 1] = { tx = tx, ty = ty2 }
+                                end
+                            end
                         end
                     end
-                    table.sort(empties, function(a, b) return math.abs(a - (myTx2 or 0)) < math.abs(b - (myTx2 or 0)) end)
-                    for _, tx in ipairs(empties) do
+                    table.sort(empties, function(a, b)
+                        local da = math.abs(a.ty - myTy) * 8 + math.abs(a.tx - (myTx2 or 0))
+                        local db = math.abs(b.ty - myTy) * 8 + math.abs(b.tx - (myTx2 or 0))
+                        return da < db
+                    end)
+                    local plantedThisPhase = 0
+                    for _, spot in ipairs(empties) do
                         if not F.running then break end
+                        if plantedThisPhase >= 80 then break end
                         if Gc.invCount(F.seedId) <= 0 then
                             fStatus("stok seed habis")
                             break
                         end
-                        if approachTile(tx) then
-                            fStatus("tanam " .. tostring(F.seedId) .. " di lahan kosong " .. tostring(tx) .. "," .. tostring(myTy))
-                            local okP = Gc.plantTile(tx, myTy, F.seedId)
+                        if approachTile(spot.tx, spot.ty) then
+                            fStatus("tanam " .. tostring(F.seedId) .. " di lahan kosong " .. tostring(spot.tx) .. "," .. tostring(spot.ty))
+                            local okP = Gc.plantTile(spot.tx, spot.ty, F.seedId)
                             if okP then
                                 F.nPlant = F.nPlant + 1
                                 didWork = true
+                                plantedThisPhase = plantedThisPhase + 1
                             end
                             task.wait(F.plantMs / 1000)
+                        else
+                            F.skip[spot.tx .. "," .. spot.ty] = true
                         end
                     end
                 end
@@ -888,6 +1126,60 @@ local function buildWindUI(WindUI)
         })
     end)
 
+    safeUi(function()
+        Gc.ui.navInput = testTab:Input({
+            Title = "Target Navigasi A* (x,y)",
+            Desc = "Contoh: 20,33 — tile badan tujuan (lihat Tab Status buat tile-mu)",
+            Value = "",
+            Placeholder = "x,y",
+            Callback = function(text) Gc.ui.navTargetText = text end,
+        })
+    end)
+    safeUi(function()
+        testTab:Button({
+            Title = "Jalan ke Target (A*)",
+            Desc = "Navigasi penuh: jalan, jatuh, lompat naik antar lantai",
+            Callback = function()
+                local text = Gc.ui.navTargetText or ""
+                local xs, ys = string.match(text, "(%d+)%D+(%d+)")
+                if not xs then setTestResult("format target salah — isi 'x,y' dulu di kotak Target Navigasi") return end
+                local txT, tyT = tonumber(xs), tonumber(ys)
+                setTestResult("navigasi ke " .. tostring(txT) .. "," .. tostring(tyT) .. "...")
+                task.spawn(function()
+                    local ok, err = Gc.navigateTo(txT, tyT)
+                    local nowTx, nowTy = Gc.tile()
+                    setTestResult(ok and ("BERHASIL: sampai di tile " .. tostring(nowTx) .. "," .. tostring(nowTy))
+                        or ("GAGAL navigasi: " .. tostring(err) .. " (posisi " .. tostring(nowTx) .. "," .. tostring(nowTy) .. ")"))
+                end)
+            end,
+        })
+    end)
+    safeUi(function()
+        testTab:Button({
+            Title = "Ke Pohon Ripe Terdekat",
+            Desc = "Navigasi ke samping pohon ripe paling dekat (tes A* + isRipe)",
+            Callback = function()
+                local myTx, myTy = Gc.tile()
+                if not myTx then setTestResult("posisi belum terbaca") return end
+                local best, bestD = nil, math.huge
+                for _, t in ipairs(Gc.treesList()) do
+                    if Gc.isRipe(t.rec) == true then
+                        local d = math.abs(t.ty - myTy) * 8 + math.abs(t.tx - myTx)
+                        if d < bestD then best, bestD = t, d end
+                    end
+                end
+                if not best then setTestResult("tidak ada pohon ripe terbaca") return end
+                setTestResult("navigasi ke pohon ripe di " .. tostring(best.tx) .. "," .. tostring(best.ty) .. "...")
+                task.spawn(function()
+                    local ok = Gc.approachTile(best.tx, best.ty)
+                    local nowTx, nowTy = Gc.tile()
+                    setTestResult(ok and ("BERHASIL: berhenti di " .. tostring(nowTx) .. "," .. tostring(nowTy) .. " (samping pohon " .. tostring(best.tx) .. "," .. tostring(best.ty) .. ")")
+                        or ("GAGAL mencapai pohon (posisi " .. tostring(nowTx) .. "," .. tostring(nowTy) .. ")"))
+                end)
+            end,
+        })
+    end)
+
     -- TAB FARMER ------------------------------------------------------------
     local farmerTab = makeTab("Farmer", "tractor", "farm")
     local fBoxCtl = box(farmerTab, "Kontrol", true)
@@ -899,7 +1191,7 @@ local function buildWindUI(WindUI)
     safeUi(function()
         Gc.ui.farmerToggle = fBoxCtl:Toggle({
             Title = "Jalankan Farmer",
-            Desc = "Panen pohon siap & tanam seed otomatis (baris tempat berdiri)",
+            Desc = "Panen pohon siap & tanam seed otomatis (semua baris, navigasi A*)",
             Value = false,
             Callback = function(on)
                 if on then Gc.startFarmer() else Gc.stopFarmer() end

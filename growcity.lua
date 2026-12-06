@@ -1758,6 +1758,20 @@ function Gc.findDrops()
     return Drops.list ~= nil
 end
 
+-- Diagnostik rantai collect Touch (GC v1.0.19-D): catat tiap mata rantai
+-- (gerbang sapuan, isi daftar drop, tes gerak, hasil tiap fungsi) ke log;
+-- log disalin ke clipboard berkala supaya bisa ditempel user apa adanya.
+Gc.DbgLog = {}
+function Gc.dbgDump()
+    if setclipboard then pcall(setclipboard, table.concat(Gc.DbgLog, "\n")) end
+end
+function Gc.dbg(msg)
+    local log = Gc.DbgLog
+    log[#log + 1] = ("[%.2f] %s"):format(os.clock(), tostring(msg))
+    if #log > 220 then table.remove(log, 1) end
+    if #log % 20 == 0 then Gc.dbgDump() end
+end
+
 local function findRefs()
     Refs.World, Refs.Inv, Refs.SetTile, Refs.State, Refs.Punch, Refs.Menu = nil, nil, nil, nil, nil, nil
     Refs.Gems = nil
@@ -3218,6 +3232,8 @@ local function farmLoop(runId)
         -- sudah mengecualikan titik drop Pabrik sendiri). Berlaku buat
         -- Auto Farm & sesi break Pabrik (dua-duanya lewat farmLoop ini).
         local gcBroke = false
+        local gcFullN = 0
+        for _ in pairs(gcWasFull) do gcFullN += 1 end
         for _, t in ipairs(tiles) do
             if gcWasFull[t.x .. "," .. t.y] and tileAt("fg", t.x, t.y) == 0 and tileAt("bg", t.x, t.y) == 0 then
                 gcBroke = true
@@ -3225,25 +3241,59 @@ local function farmLoop(runId)
             end
         end
         if gcBroke and Drops.list and (State.AutoCollect or State.Override) and not State.DropPause then
+            Gc.dbg(("SWEEP RUN full=%d tiles=%d"):format(gcFullN, #tiles))
+            local function dropsNear()
+                local n = 0
+                for _, d in ipairs(Drops.list) do
+                    if type(d) == "table" and type(d.x) == "number" and (d.n or 0) > 0
+                        and abs(d.x - (px + 0.5)) <= 4 and abs(d.y - (py + 0.5)) <= 4 then
+                        n += 1
+                    end
+                end
+                return n
+            end
+            Gc.dbg("dropsNear sebelum tunggu = " .. dropsNear())
             -- drop baru munculnya belakangan (balasan server): tunggu sampai
             -- ada drop di sekitar posisi kerja sebelum menyapu (maks 0,9 dtk)
             local tW = os.clock()
             while alive() and State.Running and os.clock() - tW < 0.9 do
-                local found = false
-                for _, d in ipairs(Drops.list) do
-                    if type(d) == "table" and type(d.x) == "number" and (d.n or 0) > 0
-                        and abs(d.x - (px + 0.5)) <= 4 and abs(d.y - (py + 0.5)) <= 4 then
-                        found = true
-                        break
-                    end
-                end
-                if found then break end
+                if dropsNear() > 0 then break end
                 task.wait(0.05)
             end
+            Gc.dbg("dropsNear sesudah tunggu = " .. dropsNear())
+            -- TES GERAK: geser kiri-kanan singkat, ukur perpindahan aktor —
+            -- membuktikan lapisan gerak hidup di dalam konteks farmLoop.
+            local okS, st0 = pcall(Refs.State)
+            if okS and type(st0) == "table" and type(st0.x) == "number" then
+                local wasActive = AutoInput.active
+                local mx0 = st0.x
+                AutoInput.active = true
+                AutoInput.left = true
+                task.wait(0.35)
+                AutoInput.left = false
+                AutoInput.right = true
+                task.wait(0.35)
+                AutoInput.right = false
+                AutoInput.active = wasActive
+                local okS2, st1 = pcall(Refs.State)
+                local mx1 = (okS2 and type(st1) == "table" and type(st1.x) == "number") and st1.x or -999
+                Gc.dbg(("MOVE TEST x %.2f -> %.2f grounded=%s vx=%s"):format(mx0, mx1,
+                    tostring(okS2 and st1 and st1.grounded), tostring(okS2 and st1 and st1.vx)))
+            else
+                Gc.dbg("MOVE TEST batal: Refs.State tidak ada")
+            end
             Drops.waitSpawn(tiles)
-            Drops.touchAll(tiles, px, py)
-            Drops.jumpCollect(8)
-            pcall(Move.fetchDrops, function() return State.Running and alive() end, 6, nil, 12)
+            local taOk = Drops.touchAll(tiles, px, py)
+            Gc.dbg("touchAll -> " .. tostring(taOk))
+            local jcN = Drops.jumpCollect(8)
+            Gc.dbg("jumpCollect -> " .. tostring(jcN))
+            local fdOk, fdN = pcall(Move.fetchDrops, function() return State.Running and alive() end, 6, nil, 12)
+            Gc.dbg("fetchDrops -> ok=" .. tostring(fdOk) .. " n=" .. tostring(fdN))
+            Gc.dbgDump()
+        else
+            Gc.dbg(("SWEEP SKIP full=%d broke=%s list=%s ac=%s ov=%s dp=%s"):format(gcFullN,
+                tostring(gcBroke), tostring(Drops.list ~= nil), tostring(State.AutoCollect),
+                tostring(State.Override ~= nil), tostring(State.DropPause)))
         end
 
         if not State.Running or not alive() then break end
@@ -3277,6 +3327,8 @@ local function setRunningVisual()
 end
 
 stopFarm = function(reason)
+    Gc.dbg("stopFarm: " .. tostring(reason))
+    Gc.dbgDump()
     State.Running = false
     setRunningVisual()
     if reason and not State.Quiet then
@@ -4268,9 +4320,13 @@ function Drops.touchAll(tiles, hx, hy)
     for _, t in ipairs(tiles) do
         if not solidAt(t.x, t.y) and dropsAt(t) then has[#has + 1] = t end
     end
+    Gc.dbg(("TA tiles=%d has=%d list=%d"):format(#tiles, #has, #list))
     if #has == 0 then return false end
     local s0 = playerState()
-    if not s0 or s0.dead or not s0.grounded then return false end
+    if not s0 or s0.dead or not s0.grounded then
+        Gc.dbg("TA batal: state mati / tidak grounded")
+        return false
+    end
     local function ground(c) return openAt(c, hy) and realSupport(c, hy) end
     local function walkable(a, b)
         local st = (b >= a) and 1 or -1
@@ -4365,7 +4421,11 @@ end
 -- hilang. Maks 3 lompatan per drop; drop yang tetap gagal dilewati dulu.
 function Drops.jumpCollect(maxSec)
     local list = Drops.list
-    if not list or not moveControlOk() then return 0 end
+    if not list or not moveControlOk() then
+        Gc.dbg("JC batal: list kosong / moveControl mati")
+        return 0
+    end
+    Gc.dbg("JC enter")
     local got, t0 = 0, os.clock()
     local tried = {}
     local was = AutoInput.active
@@ -4389,6 +4449,16 @@ function Drops.jumpCollect(maxSec)
                     if not bd or dd < bd then best, bd = d, dd end
                 end
             end
+        end
+        do
+            local parts = {}
+            for _, d in ipairs(list) do
+                if type(d) == "table" and type(d.x) == "number" and type(d.y) == "number" then
+                    parts[#parts + 1] = ("uid=%s id=%s n=%s dx=%.2f dy=%.2f armed=%s"):format(
+                        tostring(d.uid), tostring(d.id), tostring(d.n), d.x - s.x, d.y - cy, tostring(d.armed))
+                end
+            end
+            Gc.dbg("JC scan: " .. (#parts > 0 and table.concat(parts, " ; ") or "(tidak ada drop)"))
         end
         if not best then break end
         local tx = floor(best.x) + 0.5
@@ -4431,6 +4501,7 @@ function Drops.jumpCollect(maxSec)
             end
             if not alive() then break end
         end
+        Gc.dbg(("JC hasil uid=%s ok=%s"):format(tostring(best.uid), tostring(ok)))
         if ok then
             got += 1
         elseif best.uid then
@@ -4552,6 +4623,7 @@ function Move.fetchDrops(live, maxDist, filter, maxSec)
     local list = Drops.list
     local w = Refs.World
     if not list or not w then return 0 end
+    Gc.dbg("FD enter maxDist=" .. tostring(maxDist) .. " list=" .. #list)
     maxDist = maxDist or 8
     local got, t0 = 0, os.clock()
     local function want(d, now)
@@ -4609,6 +4681,7 @@ function Move.fetchDrops(live, maxDist, filter, maxSec)
             if abs(hi - cx) < abs(lo - cx) then xa, xb = xb, xa end
             setMoveStatus(("Ambil drop baris y %d (x %d-%d)"):format(ry, math.min(xa, xb), math.max(xa, xb)))
             local ok = Move.walkRow(ry, xa, xb)
+            Gc.dbg(("FD walkRow ry=%d xa=%d xb=%d ok=%s"):format(ry, xa, xb, tostring(ok)))
             -- pungutan dikirim ke server: tunggu balasannya (ping) sebelum menilai drop tertinggal
             local ping = 0.1
             pcall(function() ping = LocalPlayer:GetNetworkPing() end)
@@ -4645,6 +4718,7 @@ function Move.fetchDrops(live, maxDist, filter, maxSec)
         end
     end
     releaseInput()
+    Gc.dbg("FD exit got=" .. got)
     return got
 end
 
@@ -9288,7 +9362,7 @@ BootMark("F: mau bikin window")
 local Window = I18N.wrap(WindUI:CreateWindow({
     Title = "GrowCity",
     Icon = "sprout",
-    Author = "GC v1.0.18 | Tester",
+    Author = "GC v1.0.19-D (diagnostik) | Tester",
     Folder = "KzoyzCity",
     Size = UDim2.fromOffset(640, 380),
     Theme = "Dark",

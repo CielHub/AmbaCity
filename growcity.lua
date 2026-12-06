@@ -1,0 +1,496 @@
+-- GrowCity v0.1.0 (Jalur Restart) — INTI RINGAN
+-- Ditulis dari nol di atas API yang TERBUKTI lewat Probe RESTART-1..11:
+--   * Refs hidup dicari via getgc: world (fg/bg 100x60), inventory,
+--     instans Quickbar/TileRenderer/TreeRenderer/DropRenderer.
+--   * Fungsi aksi dipanen dari upvalue tryUse: tryBreak/tryPlant/tryPlace.
+--   * Koordinat aksi 1-BASED: pukul/tanam/taruh tile tabel (tx,ty) =
+--     panggil (tx+1, ty+1). Baca grid 0-based: fg[y+1][x+1].
+--   * Tile pemain = floor(posisi - 0.5). Posisi dari TileRenderer.
+--   * Seleksi item: qb:step(1) putar index 1..4 + gerbang qb:selectedId().
+--   * Gerak: VirtualInputManager SendKeyEvent (A/D/W/S/Space).
+-- Isi v0.1: boot + penemu refs (+watchdog rescan) + panel status hidup
+-- + API GrowCity (pos/tile/select/break/plant/place/gerak) di getgenv.
+-- BELUM ada fitur farming — itu dibangun di atas inti ini.
+-- Folder config in-game proyek ini: KzoyzCity (dipakai mulai versi
+-- yang menyimpan config; v0.1 belum menyimpan apa pun).
+
+local Gc = {}
+Gc.version = "0.1.0"
+Gc.alive = true
+Gc.refs = {}
+Gc.api = {}
+Gc.log = {}
+
+local Players = game:GetService("Players")
+local RS = game:GetService("ReplicatedStorage")
+local VIM = game:GetService("VirtualInputManager")
+local LP = Players.LocalPlayer
+local Shared = RS:WaitForChild("Shared", 15)
+
+local function logLine(s)
+    s = tostring(s)
+    Gc.log[#Gc.log + 1] = s
+    if #Gc.log > 30 then table.remove(Gc.log, 1) end
+    print("[GrowCity] " .. s)
+    if Gc._setLog then pcall(Gc._setLog, s) end
+end
+
+--------------------------------------------------------------------
+-- PANEL STATUS
+--------------------------------------------------------------------
+local gui, statusLabel, logLabel
+local function buildPanel()
+    local parent = nil
+    if type(gethui) == "function" then pcall(function() parent = gethui() end) end
+    if not parent then parent = LP:WaitForChild("PlayerGui") end
+    local old = parent:FindFirstChild("GrowCityPanel")
+    if old then old:Destroy() end
+
+    gui = Instance.new("ScreenGui")
+    gui.Name = "GrowCityPanel"
+    gui.ResetOnSpawn = false
+    gui.Parent = parent
+
+    local frame = Instance.new("Frame")
+    frame.Name = "Main"
+    frame.Size = UDim2.new(0, 360, 0, 252)
+    frame.Position = UDim2.new(0, 12, 0, 90)
+    frame.BackgroundColor3 = Color3.fromRGB(16, 16, 20)
+    frame.BorderSizePixel = 1
+    frame.Active = true
+    frame.Parent = gui
+
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1, -88, 0, 30)
+    title.BackgroundColor3 = Color3.fromRGB(30, 30, 40)
+    title.TextColor3 = Color3.fromRGB(255, 220, 120)
+    title.Font = Enum.Font.Code
+    title.TextSize = 15
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.Text = "  GrowCity v" .. Gc.version .. " — Restart Core"
+    title.Parent = frame
+
+    local rescanBtn = Instance.new("TextButton")
+    rescanBtn.Size = UDim2.new(0, 44, 0, 26)
+    rescanBtn.Position = UDim2.new(1, -86, 0, 2)
+    rescanBtn.BackgroundColor3 = Color3.fromRGB(40, 90, 40)
+    rescanBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    rescanBtn.Font = Enum.Font.Code
+    rescanBtn.TextSize = 11
+    rescanBtn.Text = "SCAN"
+    rescanBtn.Parent = frame
+    rescanBtn.MouseButton1Click:Connect(function()
+        logLine("Rescan manual diminta...")
+        Gc.refresh()
+    end)
+
+    local closeBtn = Instance.new("TextButton")
+    closeBtn.Size = UDim2.new(0, 38, 0, 26)
+    closeBtn.Position = UDim2.new(1, -40, 0, 2)
+    closeBtn.BackgroundColor3 = Color3.fromRGB(120, 40, 40)
+    closeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    closeBtn.Font = Enum.Font.Code
+    closeBtn.TextSize = 11
+    closeBtn.Text = "X"
+    closeBtn.Parent = frame
+    closeBtn.MouseButton1Click:Connect(function() Gc.unload() end)
+
+    statusLabel = Instance.new("TextLabel")
+    statusLabel.Size = UDim2.new(1, -12, 0, 168)
+    statusLabel.Position = UDim2.new(0, 6, 0, 36)
+    statusLabel.BackgroundTransparency = 1
+    statusLabel.TextColor3 = Color3.fromRGB(220, 220, 220)
+    statusLabel.Font = Enum.Font.Code
+    statusLabel.TextSize = 13
+    statusLabel.TextXAlignment = Enum.TextXAlignment.Left
+    statusLabel.TextYAlignment = Enum.TextYAlignment.Top
+    statusLabel.Text = "Menghubungkan..."
+    statusLabel.Parent = frame
+
+    logLabel = Instance.new("TextLabel")
+    logLabel.Size = UDim2.new(1, -12, 0, 40)
+    logLabel.Position = UDim2.new(0, 6, 0, 206)
+    logLabel.BackgroundTransparency = 1
+    logLabel.TextColor3 = Color3.fromRGB(150, 200, 150)
+    logLabel.Font = Enum.Font.Code
+    logLabel.TextSize = 11
+    logLabel.TextXAlignment = Enum.TextXAlignment.Left
+    logLabel.TextYAlignment = Enum.TextYAlignment.Top
+    logLabel.Text = ""
+    logLabel.Parent = frame
+
+    Gc._setLog = function(s) if logLabel then logLabel.Text = "» " .. s end end
+
+    -- drag sederhana via title bar
+    local dragging, dragStart, frameStart = false, nil, nil
+    title.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            frameStart = frame.Position
+        end
+    end)
+    title.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end)
+    game:GetService("UserInputService").InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            local d = input.Position - dragStart
+            frame.Position = UDim2.new(frameStart.X.Scale, frameStart.X.Offset + d.X, frameStart.Y.Scale, frameStart.Y.Offset + d.Y)
+        end
+    end)
+end
+
+--------------------------------------------------------------------
+-- PENEMU REFS HIDUP (pola Probe RESTART, terbukti)
+--------------------------------------------------------------------
+local function scanGc()
+    if type(getgc) ~= "function" then return nil end
+    local ok, res = pcall(getgc, true)
+    if ok and type(res) == "table" then return res end
+    local ok2, res2 = pcall(getgc)
+    if ok2 and type(res2) == "table" then return res2 end
+    return nil
+end
+
+local function reqModule(nm)
+    local m = Shared and Shared:FindFirstChild(nm)
+    if not m then return nil end
+    local ok, res = pcall(require, m)
+    if ok and type(res) == "table" then return res end
+    return nil
+end
+
+local function isInstOf(o, classTbl)
+    if type(o) ~= "table" or not classTbl then return false end
+    local mt = getmetatable(o)
+    return type(mt) == "table" and (mt == classTbl or mt.__index == classTbl)
+end
+
+function Gc.refresh()
+    local gc = scanGc()
+    if not gc then logLine("getgc tidak tersedia!") return false end
+    local R = Gc.refs
+    R.itemDB = R.itemDB or reqModule("ItemDB")
+    R.rules = R.rules or reqModule("BuildRules")
+    R.qbClass = R.qbClass or reqModule("Quickbar")
+    R.tileClass = R.tileClass or reqModule("TileRenderer")
+    R.treeClass = R.treeClass or reqModule("TreeRenderer")
+    R.dropClass = R.dropClass or reqModule("DropRenderer")
+
+    R.world, R.inv, R.qb, R.tile, R.tree, R.drop = nil, nil, nil, nil, nil, nil
+    local tryUseFn = nil
+    for _, o in ipairs(gc) do
+        local t = type(o)
+        if t == "table" then
+            if not R.world and type(o.fg) == "table" and type(o.bg) == "table" and o.w == 100 and o.h == 60 then
+                R.world = o
+            elseif not R.inv and type(o.counts) == "table" and type(o.order) == "table" then
+                R.inv = o
+            elseif not R.qb and isInstOf(o, R.qbClass) then
+                R.qb = o
+            elseif not R.tile and isInstOf(o, R.tileClass) then
+                if type(o.localX) == "number" or type(o.lastLocalX) == "number" then R.tile = o end
+            elseif not R.tree and isInstOf(o, R.treeClass) then
+                R.tree = o
+            elseif not R.drop and isInstOf(o, R.dropClass) then
+                R.drop = o
+            end
+        elseif t == "function" and not tryUseFn then
+            local okS, src = pcall(debug.info, o, "s")
+            if okS and type(src) == "string" and src:find("GameClient", 1, true) then
+                local okN, nm = pcall(debug.info, o, "n")
+                if okN and nm == "tryUse" then tryUseFn = o end
+            end
+        end
+    end
+
+    if tryUseFn then
+        local okU, ups = pcall(debug.getupvalues, tryUseFn)
+        if okU and type(ups) == "table" then
+            for _, v in pairs(ups) do
+                if type(v) == "function" then
+                    local okN, nm = pcall(debug.info, v, "n")
+                    if okN and (nm == "tryBreak" or nm == "tryPlant" or nm == "tryPlace") then
+                        Gc.api[nm] = v
+                    end
+                end
+            end
+        end
+    end
+
+    local okAll = R.world and R.inv and R.qb and Gc.api.tryBreak and Gc.api.tryPlant and Gc.api.tryPlace
+    logLine("Refs: world=" .. (R.world and tostring(R.world.name) or "-")
+        .. " inv=" .. (R.inv and "OK" or "-")
+        .. " qb=" .. (R.qb and "OK" or "-")
+        .. " tile=" .. (R.tile and "OK" or "-")
+        .. " tree=" .. (R.tree and "OK" or "-")
+        .. " drop=" .. (R.drop and "OK" or "-")
+        .. " aksi=" .. ((Gc.api.tryBreak and Gc.api.tryPlant and Gc.api.tryPlace) and "OK" or "-"))
+    return okAll and true or false
+end
+
+local function refsBroken()
+    local R = Gc.refs
+    if not (R.world and type(R.world.fg) == "table" and type(R.world.bg) == "table") then return true end
+    if not (R.inv and type(R.inv.counts) == "table") then return true end
+    if not R.qb then return true end
+    if R.drop and type(R.drop.drops) ~= "table" then return true end
+    if R.tree and type(R.tree.trees) ~= "table" then return true end
+    return false
+end
+
+--------------------------------------------------------------------
+-- API DASAR (semua pola TERBUKTI di probe restart)
+--------------------------------------------------------------------
+function Gc.pos()
+    local inst = Gc.refs.tile
+    if inst then
+        local x = (type(inst.localX) == "number") and inst.localX or inst.lastLocalX
+        local y = (type(inst.localY) == "number") and inst.localY or inst.lastLocalY
+        if type(x) == "number" and type(y) == "number" then return x, y end
+    end
+    return nil, nil
+end
+
+function Gc.tile()
+    local x, y = Gc.pos()
+    if not x then return nil, nil end
+    return math.floor(x - 0.5), math.floor(y - 0.5)
+end
+
+function Gc.tileAt(tx, ty)
+    local w = Gc.refs.world
+    if not w then return 0, 0 end
+    local fg, bg = 0, 0
+    if type(w.fg) == "table" and type(w.fg[ty + 1]) == "table" then fg = w.fg[ty + 1][tx + 1] or 0 end
+    if type(w.bg) == "table" and type(w.bg[ty + 1]) == "table" then bg = w.bg[ty + 1][tx + 1] or 0 end
+    return fg, bg
+end
+
+function Gc.itemEntry(id)
+    local db = Gc.refs.itemDB
+    if not db then return nil end
+    local e = db[id] or db[tostring(id)]
+    if type(e) == "table" then return e end
+    return nil
+end
+
+function Gc.itemName(id)
+    local e = Gc.itemEntry(id)
+    return (e and e.name) or ("id" .. tostring(id))
+end
+
+function Gc.invCount(id)
+    local inv = Gc.refs.inv
+    if inv and inv.counts then return inv.counts[id] or inv.counts[tostring(id)] or 0 end
+    return 0
+end
+
+function Gc.selectedId()
+    local qb = Gc.refs.qb
+    if qb and type(qb.selectedId) == "function" then
+        local ok, res = pcall(qb.selectedId, qb)
+        if ok then return res end
+    end
+    return nil
+end
+
+-- Pilih item yang SUDAH assigned di slot cepat (jalur step, terbukti R10/R11).
+-- Item di luar assigned -> false (jalur assign belum terpetakan).
+function Gc.selectId(id)
+    local qb = Gc.refs.qb
+    if not qb then return false, "quickbar belum ketemu" end
+    if Gc.selectedId() == id then return true end
+    local assigned = rawget(qb, "assigned") or {}
+    local found = false
+    for i = 1, 4 do if assigned[i] == id then found = true break end end
+    if not found then return false, "item " .. tostring(id) .. " tidak di slot cepat" end
+    for _ = 1, 6 do
+        local ok = pcall(qb.step, qb, 1)
+        if not ok then return false, "step error" end
+        task.wait(0.2)
+        if Gc.selectedId() == id then return true end
+    end
+    return false, "selectedId tidak mencapai " .. tostring(id)
+end
+
+function Gc.treeAt(tx, ty)
+    -- rekaman pohon memakai koordinat 1-based (terbukti R10)
+    local inst = Gc.refs.tree
+    if inst and type(inst.trees) == "table" then
+        for k, t in pairs(inst.trees) do
+            if type(t) == "table" and t.x == tx + 1 and t.y == ty + 1 then return k, t end
+        end
+    end
+    return nil, nil
+end
+
+-- Pukul tile tabel (tx,ty) sampai isi berubah / pohon hilang. Terbukti R6.
+function Gc.breakTile(tx, ty)
+    local fn = Gc.api.tryBreak
+    if not fn then return false, "tryBreak belum ketemu" end
+    local fg0 = Gc.tileAt(tx, ty)
+    local e = Gc.itemEntry(fg0)
+    local _, tree0 = Gc.treeAt(tx, ty)
+    local maxHits = 10
+    if tree0 then maxHits = 25
+    elseif e and e.hits and e.hits > 0 then maxHits = math.min(e.hits + 3, 12) end
+    local every = (Gc.refs.rules and Gc.refs.rules.PUNCH_EVERY) or 0.22
+    for _ = 1, maxHits do
+        pcall(fn, tx + 1, ty + 1)
+        task.wait(every + 0.08)
+        local fgNow = Gc.tileAt(tx, ty)
+        local _, treeNow = Gc.treeAt(tx, ty)
+        if tree0 and not treeNow then return true end
+        if not tree0 and fgNow ~= fg0 then return true end
+    end
+    return false, "tile tidak berubah sesudah " .. tostring(maxHits) .. " pukulan"
+end
+
+-- Tanam seed (harus assigned) di tile tabel (tx,ty). Terbukti R10.
+function Gc.plantTile(tx, ty, seedId)
+    local fn = Gc.api.tryPlant
+    if not fn then return false, "tryPlant belum ketemu" end
+    local okSel, errSel = Gc.selectId(seedId)
+    if not okSel then return false, errSel end
+    local ok, err = pcall(fn, tx + 1, ty + 1)
+    if not ok then return false, tostring(err) end
+    task.wait(0.8)
+    local fgNow = Gc.tileAt(tx, ty)
+    local _, treeNow = Gc.treeAt(tx, ty)
+    if fgNow == seedId or treeNow then return true end
+    return false, "pohon tidak muncul di target"
+end
+
+-- Taruh block (harus assigned) di tile tabel (tx,ty). Terbukti R11 (fg).
+function Gc.placeTile(tx, ty, id)
+    local fn = Gc.api.tryPlace
+    if not fn then return false, "tryPlace belum ketemu" end
+    local okSel, errSel = Gc.selectId(id)
+    if not okSel then return false, errSel end
+    local ok, err = pcall(fn, tx + 1, ty + 1)
+    if not ok then return false, tostring(err) end
+    task.wait(0.6)
+    local fgNow, bgNow = Gc.tileAt(tx, ty)
+    if fgNow == id or bgNow == id then return true end
+    return false, "block tidak muncul di target"
+end
+
+--------------------------------------------------------------------
+-- GERAK (VIM, terbukti R4)
+--------------------------------------------------------------------
+local KEYMAP = { A = Enum.KeyCode.A, D = Enum.KeyCode.D, W = Enum.KeyCode.W, S = Enum.KeyCode.S, Space = Enum.KeyCode.Space }
+function Gc.holdKey(keyName, seconds)
+    local kc = KEYMAP[keyName]
+    if not kc then return false end
+    pcall(function() VIM:SendKeyEvent(true, kc, false, game) end)
+    task.wait(seconds or 0.3)
+    pcall(function() VIM:SendKeyEvent(false, kc, false, game) end)
+    return true
+end
+
+function Gc.jump()
+    return Gc.holdKey("Space", 0.15)
+end
+
+--------------------------------------------------------------------
+-- PANEL STATUS HIDUP + WATCHDOG
+--------------------------------------------------------------------
+local function fmtN(n)
+    if type(n) ~= "number" then return "?" end
+    return string.format("%.2f", n)
+end
+
+local function statusText()
+    local R = Gc.refs
+    local lines = {}
+    local function yn(v) return v and "OK" or "--" end
+    lines[#lines + 1] = "World : " .. (R.world and tostring(R.world.name) or "-")
+    lines[#lines + 1] = "Refs  : World " .. yn(R.world) .. " | Inv " .. yn(R.inv) .. " | QB " .. yn(R.qb)
+        .. " | Aksi " .. yn(Gc.api.tryBreak and Gc.api.tryPlant and Gc.api.tryPlace)
+    lines[#lines + 1] = "        Tile " .. yn(R.tile) .. " | Pohon " .. yn(R.tree) .. " | Drop " .. yn(R.drop)
+    local px, py = Gc.pos()
+    local tx, ty = Gc.tile()
+    lines[#lines + 1] = "Pos   : " .. fmtN(px) .. ", " .. fmtN(py) .. "   Tile: " .. tostring(tx) .. ", " .. tostring(ty)
+    local sel = Gc.selectedId()
+    local qb = R.qb
+    lines[#lines + 1] = "Pilih : [" .. tostring(qb and rawget(qb, "index")) .. "] " .. tostring(sel) .. " " .. (sel and Gc.itemName(sel) or "")
+    if tx then
+        local fgR = Gc.tileAt(tx + 1, ty)
+        local fgB = Gc.tileAt(tx, ty + 1)
+        lines[#lines + 1] = "Kanan : fg=" .. tostring(fgR) .. " " .. (fgR ~= 0 and Gc.itemName(fgR) or "")
+        lines[#lines + 1] = "Bawah : fg=" .. tostring(fgB) .. " " .. (fgB ~= 0 and Gc.itemName(fgB) or "")
+    end
+    local nTree, nDrop, nearDrop = 0, 0, nil
+    if R.tree and type(R.tree.trees) == "table" then for _ in pairs(R.tree.trees) do nTree = nTree + 1 end end
+    if R.drop and type(R.drop.drops) == "table" then
+        for _, d in pairs(R.drop.drops) do
+            if type(d) == "table" then
+                nDrop = nDrop + 1
+                if px and type(d.x) == "number" and type(d.y) == "number" then
+                    local dist = math.sqrt((d.x - px) ^ 2 + (d.y - py) ^ 2)
+                    if not nearDrop or dist < nearDrop.dist then nearDrop = { id = d.id, dist = dist } end
+                end
+            end
+        end
+    end
+    lines[#lines + 1] = "Pohon : " .. tostring(nTree) .. "   Drop: " .. tostring(nDrop)
+        .. (nearDrop and (" (terdekat id " .. tostring(nearDrop.id) .. ", " .. fmtN(nearDrop.dist) .. " tile)") or "")
+    lines[#lines + 1] = "Stok  : Seed15=" .. tostring(Gc.invCount(15)) .. " | Dirt=" .. tostring(Gc.invCount(2))
+        .. " | CaveBG=" .. tostring(Gc.invCount(14)) .. " | Seed3=" .. tostring(Gc.invCount(3))
+    return table.concat(lines, "\n")
+end
+
+function Gc.unload()
+    Gc.alive = false
+    if gui then pcall(function() gui:Destroy() end) end
+    local genv = (getgenv and getgenv()) or _G
+    if genv.GrowCity == Gc then genv.GrowCity = nil end
+    print("[GrowCity] unload")
+end
+
+--------------------------------------------------------------------
+-- BOOT
+--------------------------------------------------------------------
+local genv = (getgenv and getgenv()) or _G
+if genv.GrowCity and genv.GrowCity.unload then pcall(genv.GrowCity.unload) end
+genv.GrowCity = Gc
+
+buildPanel()
+logLine("Boot GrowCity v" .. Gc.version .. " (restart core)")
+
+task.spawn(function()
+    local tries = 0
+    while Gc.alive and tries < 30 do
+        if Gc.refresh() then break end
+        tries = tries + 1
+        task.wait(1)
+    end
+    if Gc.refs.world then logLine("Terhubung. Panel status hidup.")
+    else logLine("Refs belum lengkap — pakai tombol SCAN sesudah masuk world.") end
+end)
+
+task.spawn(function()
+    local watch = 0
+    while Gc.alive do
+        if statusLabel and gui and gui.Parent then
+            local ok, txt = pcall(statusText)
+            if ok then statusLabel.Text = txt end
+        end
+        watch = watch + 1
+        if watch >= 6 then -- ±3 detik: watchdog refs
+            watch = 0
+            if refsBroken() then
+                logLine("Refs putus — rescan...")
+                Gc.refresh()
+            end
+        end
+        task.wait(0.5)
+    end
+end)
+
+logLine("API siap di getgenv().GrowCity (pos/tile/selectId/breakTile/plantTile/placeTile/holdKey)")
+return Gc

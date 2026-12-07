@@ -1,4 +1,14 @@
--- GrowCity v0.6.3 (Jalur Restart) — A* CEPAT (HEAP + PETA CACHE)
+-- GrowCity v0.6.4 (Jalur Restart) — ATURAN GERAK PORTING k.lua
+-- v0.6.4: model gerakan v0.6.0-0.6.3 terlalu lemah (cuma bisa naik
+-- kalau lantai PAS 2 baris) -> "tidak ada jalan" di world yang
+-- lantainya 3 baris / berlubang selevel. Sekarang aturan geraknya
+-- porting A* k.lua AmbaHub: walk, fall, gap (lompat lubang 1-2),
+-- jump (lompat naik 1-3 tile ruang terbuka), stair (tangga lahan
+-- lorong beratap; arah ditekan sesudah badan naik 0,7 tile), +
+-- tembus one-way. Eksekutor per-jenis langkah ala k.lua. Dites lokal
+-- (VM Lua): 10 skenario LOLOS — regresi lama + lantai 3-apart via
+-- ujung berselang + gap jurang + padat 27 lantai.
+-- v0.6.3: A* CEPAT (HEAP + PETA CACHE)
 -- v0.6.3: cap 1.500 di v0.6.2 KEKETATAN buat world besar (rute jauh
 -- dipaksa menyerah -> karakter tidak gerak sama sekali). Sekarang:
 -- findPath membangun peta solid/oneway/stance SEKALI per pencarian
@@ -55,7 +65,7 @@
 -- Folder config in-game proyek ini: KzoyzCity.
 
 local Gc = {}
-Gc.version = "0.6.3"
+Gc.version = "0.6.4"
 Gc.alive = true
 Gc.refs = {}
 Gc.api = {}
@@ -484,11 +494,10 @@ function Gc.moveTo(tx, timeout)
 end
 
 --------------------------------------------------------------------
--- PATHFINDING A* DI ATAS GRAF STANCE (v0.6, model dari R15)
+-- PATHFINDING A* DI ATAS GRAF STANCE
 -- Stance = tile badan (x,y) yang bisa dipijak: tile (x,y+1) adalah
 -- ground (fg solid ATAU one-way/platform) dan tile badan tidak solid.
--- Gerakan: jalan (selevel), jatuh (lewat tepi ke stance di bawah),
--- lompat naik 1 (tangga diagonal / lewat lubang / tembus one-way).
+-- Gerakan (v0.6.4, porting k.lua): walk, fall, gap, jump 1-3, stair.
 --------------------------------------------------------------------
 local function navEntry(id)
     return Gc.itemEntry(id)
@@ -519,11 +528,16 @@ local function navStance(tx, ty) -- pemain bisa berdiri dengan badan di (tx,ty)
 end
 
 function Gc.findPath(sx, sy, tx, ty)
-    -- v0.6.3: peta solid/oneway/stance dihitung SEKALI per pencarian ke
-    -- tabel lokal (dulu: ribuan panggilan navStance/navGround per
-    -- pencarian), antrean prioritas pakai BINARY HEAP (dulu: pindai
-    -- linear O(n) per langkah -> meledak di world besar), cap ekspansi
-    -- 20000 cuma pengaman. Hasil: rute sejauh apa pun selesai cepat.
+    -- v0.6.4: aturan gerakan PORTING dari A* k.lua (AmbaHub/Growlock):
+    --   walk  : geser 1 tile ke stance sebelah
+    --   fall  : jalan ke pinggir lalu jatuh ke stance di bawah
+    --   gap   : lompati lubang 1-2 tile (mendarat selevel / lebih rendah)
+    --   jump  : lompat naik 1-3 tile di ruang terbuka (kepala bebas)
+    --   stair : tangga lahan — naik 1-2 tile ke lorong beratap pas
+    --           (lubang di atas kepala, mendarat di lantai atas sebelah)
+    --   + tembus one-way lurus ke atas (khas GrowCity).
+    -- Peta solid/oneway/stance dihitung SEKALI per pencarian (v0.6.3)
+    -- dan antrean prioritas binary heap tetap dipakai.
     local solid, oneway, stance = {}, {}, {}
     for y = 0, 59 do
         solid[y] = {}
@@ -546,9 +560,9 @@ function Gc.findPath(sx, sy, tx, ty)
             oneway[y][x] = ow
         end
     end
-    local function isSolid(x, y)
-        if x < 0 or x > 99 or y < 0 or y > 59 then return true end
-        return solid[y][x]
+    local function isOpen(x, y) -- tile badan bisa ditempati (tidak padat)
+        if x < 0 or x > 99 or y < 0 or y > 59 then return false end
+        return not solid[y][x]
     end
     local function isGround(x, y)
         if x < 0 or x > 99 or y < 0 or y > 59 then return false end
@@ -564,7 +578,7 @@ function Gc.findPath(sx, sy, tx, ty)
     local function key(x, y) return y * 100 + x end
     local function heur(x, y) return math.abs(x - tx) + math.abs(y - ty) * 2 end
     local gScore = { [key(sx, sy)] = 0 }
-    local came = {}
+    local came, kindOf = {}, {}
     local closed = {}
     -- binary heap berdasarkan f terkecil
     local heap = {}
@@ -608,132 +622,220 @@ function Gc.findPath(sx, sy, tx, ty)
                 local path = {}
                 local cx, cy = tx, ty
                 while cx and cy do
-                    table.insert(path, 1, { x = cx, y = cy })
+                    table.insert(path, 1, { x = cx, y = cy, kind = kindOf[key(cx, cy)] })
                     local p = came[key(cx, cy)]
                     cx, cy = p and p.x, p and p.y
                 end
                 return path
             end
             local x, y = cur.x, cur.y
-            local function relax(nx2, ny2, cost)
+            local function relax(nx2, ny2, cost, kind)
                 local nk = key(nx2, ny2)
                 if closed[nk] then return end
                 local ng = cur.g + cost
                 if not gScore[nk] or ng < gScore[nk] then
                     gScore[nk] = ng
                     came[nk] = { x = x, y = y }
+                    kindOf[nk] = kind
                     hpush({ x = nx2, y = ny2, g = ng, f = ng + heur(nx2, ny2) })
                 end
             end
             for dirIdx = 1, 2 do
                 local dir = (dirIdx == 1) and 1 or -1
-                local nx = x + dir
-                if nx >= 0 and nx <= 99 then
-                    -- jalan selevel
-                    if stance[y][nx] then
-                        relax(nx, y, 1)
-                    elseif not isGround(nx, y + 1) then
-                        -- jatuh lewat tepi: cari stance pendaratan di kolom nx
-                        for fy = y + 1, 58 do
-                            if stance[fy][nx] then
-                                relax(nx, fy, 1 + (fy - y) * 0.3)
-                                break
+                local ax = x + dir
+                if ax >= 0 and ax <= 99 then
+                    if isOpen(ax, y) then
+                        if stance[y][ax] then
+                            relax(ax, y, 1, "walk")
+                        else
+                            -- jatuh: jalan melewati tepi, cari stance pendaratan
+                            local fy = y + 1
+                            while fy <= 58 and isOpen(ax, fy) and not stance[fy][ax] do
+                                fy = fy + 1
                             end
-                            if isSolid(nx, fy) then break end
+                            if fy <= 58 and isOpen(ax, fy) and stance[fy][ax] then
+                                relax(ax, fy, 1 + 0.5 * (fy - y), "fall")
+                            end
+                            -- lompati lubang 1-2 tile (ancang-ancang perlu
+                            -- ruang kepala 2 tile di atas tile awal)
+                            if isOpen(x, y - 1) and isOpen(x, y - 2) then
+                                for dist = 2, 3 do
+                                    local mx = x + (dist - 1) * dir
+                                    if mx < 0 or mx > 99 then break end
+                                    if not (isOpen(mx, y) and isOpen(mx, y - 1) and isOpen(mx, y - 2)) then break end
+                                    if dist == 3 and stance[y][mx] then break end
+                                    local bx = x + dist * dir
+                                    if bx < 0 or bx > 99 then break end
+                                    if isOpen(bx, y - 1) and isOpen(bx, y - 2) then
+                                        for k = 0, 2 do
+                                            if not isOpen(bx, y + k) then break end
+                                            if stance[y + k] and stance[y + k][bx] then
+                                                relax(bx, y + k, dist + 0.5 + 0.5 * k, "gap")
+                                                break
+                                            end
+                                        end
+                                    end
+                                end
+                            end
                         end
                     end
-                    -- lompat naik 1: tangga diagonal
-                    if isGround(nx, y) and not isSolid(nx, y - 1) and not isSolid(x, y - 1) and stance[y - 1][nx] then
-                        relax(nx, y - 1, 2)
+                    -- lompat naik 1-3 tile (ruang terbuka: kolom di atas
+                    -- kepala dan di atas tujuan harus bebas)
+                    for dy = 1, 3 do
+                        if not isOpen(x, y - dy) then break end
+                        if isOpen(x, y - dy - 1) and isOpen(ax, y - dy)
+                            and (stance[y - dy] and stance[y - dy][ax]) and isOpen(ax, y - dy - 1) then
+                            relax(ax, y - dy, 1 + 1.5 * dy, "jump")
+                        end
                     end
-                    -- lompat lewat lubang di atas kepala -> lantai atas sebelah
-                    if y >= 2 and not isSolid(x, y - 1) and not isGround(x, y - 1) and stance[y - 2][nx] then
-                        relax(nx, y - 2, 2.5)
-                    end
-                    -- tembus one-way di atas (diagonal)
-                    if y >= 2 and oneway[y - 1][nx] and stance[y - 2][nx] then
-                        relax(nx, y - 2, 2)
+                    -- tangga lahan: naik 1-2 tile ke lorong beratap pas
+                    for dy = 1, 2 do
+                        if isOpen(x, y - 1) and (dy == 1 or isOpen(x, y - 2)) and isOpen(ax, y - dy)
+                            and (stance[y - dy] and stance[y - dy][ax])
+                            and not (isOpen(x, y - dy - 1) and isOpen(ax, y - dy - 1)) then
+                            relax(ax, y - dy, 3 + 1.5 * dy, "stair")
+                        end
                     end
                 end
             end
-            -- tembus one-way lurus ke atas
+            -- tembus one-way lurus ke atas (platform di atas kepala)
             if y >= 2 and oneway[y - 1][x] and stance[y - 2][x] then
-                relax(x, y - 2, 2)
+                relax(x, y - 2, 2, "jump")
             end
         end
     end
     return nil
 end
 
--- Lompat ke stance 1 tingkat di atas (target bersebelahan / lurus).
--- Space DI-HOLD sampai puncak lompatan (lompat variabel — temuan user
--- 7 Des: tap pendek = lompatan pendek, gagal naik 1 tile). Dilepas
--- saat posisi y mulai turun lagi, atau sesudah 0,5 dtk paling lama.
-local function jumpToStance(target)
-    local myTx = Gc.tile()
-    if not myTx then return false end
-    local dir = target.x - myTx
+-- Eksekusi langkah lompat (jump / stair) ala k.lua: Space DI-HOLD
+-- sampai puncak (lompat variabel), dilepas saat mulai turun atau
+-- sesudah 0,7 dtk. Buat "stair" (lorong beratap), tombol arah baru
+-- ditekan SESUDAH badan naik 0,7 tile — kalau terlalu cepat, kepala
+-- kebentur block tujuan dan jatuh lagi.
+local function execJumpStep(a, b, kind)
+    local myTx, myTy = Gc.tile()
+    if myTx ~= a.x or myTy ~= a.y then return false end
+    local dir = b.x - a.x
     local dirName = nil
     if dir > 0 then dirName = "D" elseif dir < 0 then dirName = "A" end
-    if dirName then pressKey(dirName) end
-    local deadline = os.clock() + 2.2
-    local jumped, spaceHeld = false, false
-    local minPy, holdStart = nil, 0
-    local function releaseSpace()
+    local startPx, startPy = Gc.pos()
+    if not startPx then return false end
+    releaseKey()
+    task.wait(0.05)
+    local lateDir = (kind == "stair") and dirName ~= nil
+    if dirName and not lateDir then pressKey(dirName) end
+    pcall(function() VIM:SendKeyEvent(true, Enum.KeyCode.Space, false, game) end)
+    local spaceHeld, dirPressed = true, not lateDir
+    local holdStart = os.clock()
+    local minPy = startPy
+    local function cleanup()
         if spaceHeld then
             spaceHeld = false
             pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.Space, false, game) end)
         end
+        releaseKey()
     end
+    local deadline = os.clock() + 2.4
     while Gc.alive and not Gc.navCancel and os.clock() < deadline do
         local px, py = Gc.pos()
         local cx, cy = Gc.tile()
-        if cx == target.x and cy == target.y then
-            releaseSpace()
-            releaseKey()
+        if cx == b.x and cy == b.y then
+            cleanup()
             return true
         end
-        if px and not jumped then
-            local near = (dirName == nil) or math.abs(px - (target.x + 1.0)) < 1.15
-            if near then
-                jumped = true
-                spaceHeld = true
-                minPy = py
-                holdStart = os.clock()
-                pcall(function() VIM:SendKeyEvent(true, Enum.KeyCode.Space, false, game) end)
-            end
-        elseif spaceHeld and py then
+        if py then
             if py < minPy then minPy = py end
-            if py > minPy + 0.08 or os.clock() - holdStart > 0.5 then
-                releaseSpace()
+            if spaceHeld and (py > minPy + 0.08 or os.clock() - holdStart > 0.7) then
+                spaceHeld = false
+                pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.Space, false, game) end)
+            end
+            if lateDir and not dirPressed and py <= startPy - 0.7 then
+                dirPressed = true
+                pressKey(dirName)
             end
         end
         task.wait(0.05)
     end
-    releaseSpace()
-    releaseKey()
+    cleanup()
     local cx, cy = Gc.tile()
-    return cx == target.x and cy == target.y
+    return cx == b.x and cy == b.y
 end
 
--- Eksekusi satu path: gabung langkah jalan/jatuh jadi lari moveTo,
--- langkah lompat dieksekusi sendiri. Return true kalau sampai ujung.
+-- Eksekusi langkah gap (lompat lubang) ala k.lua: lari ancang-ancang,
+-- lompat saat melewati titik lepas (0,6 tile dari tengah tile awal ke
+-- arah lubang), Space di-hold sampai puncak / turun 1 tile.
+local function execGapStep(a, b)
+    local myTx, myTy = Gc.tile()
+    if myTx ~= a.x or myTy ~= a.y then return false end
+    local dir = (b.x > a.x) and 1 or -1
+    local dirName = (dir > 0) and "D" or "A"
+    local startPx, startPy = Gc.pos()
+    if not startPx then return false end
+    local takeoff = (a.x + 1.0) + dir * 0.6
+    pressKey(dirName)
+    local jumped, spaceHeld = false, false
+    local holdStart, minPy = 0, startPy
+    local function cleanup()
+        if spaceHeld then
+            spaceHeld = false
+            pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.Space, false, game) end)
+        end
+        releaseKey()
+    end
+    local deadline = os.clock() + 2.4
+    while Gc.alive and not Gc.navCancel and os.clock() < deadline do
+        local px, py = Gc.pos()
+        local cx, cy = Gc.tile()
+        if jumped and cx == b.x and cy == b.y then
+            cleanup()
+            return true
+        end
+        if px and not jumped then
+            if (px - takeoff) * dir >= 0 then
+                jumped = true
+                spaceHeld = true
+                holdStart = os.clock()
+                minPy = py or startPy
+                pcall(function() VIM:SendKeyEvent(true, Enum.KeyCode.Space, false, game) end)
+            end
+        elseif spaceHeld and py then
+            if py < minPy then minPy = py end
+            if py > minPy + 0.08 or py <= startPy - 1.0 or os.clock() - holdStart > 0.6 then
+                spaceHeld = false
+                pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.Space, false, game) end)
+            end
+        end
+        task.wait(0.05)
+    end
+    cleanup()
+    local cx, cy = Gc.tile()
+    return cx == b.x and cy == b.y
+end
+
+-- Eksekusi satu path: langkah walk/fall digabung jadi lari moveTo,
+-- langkah jump/stair/gap dieksekusi sendiri-sendiri.
 local function executePath(path)
     local i = 2
     while i <= #path do
         if not Gc.alive or Gc.navCancel then return false end
         local a, b = path[i - 1], path[i]
-        if b.y < a.y then
-            -- lompat
-            if not jumpToStance(b) then return false end
-            task.wait(0.2)
+        local kind = b.kind
+        if kind == "jump" or kind == "stair" then
+            if not execJumpStep(a, b, kind) then return false end
+            task.wait(0.15)
+            i = i + 1
+        elseif kind == "gap" then
+            if not execGapStep(a, b) then return false end
+            task.wait(0.15)
             i = i + 1
         else
-            -- jalan/jatuh: perluas lari selama langkah berikutnya bukan lompat
+            -- jalan/jatuh: perluas lari selama langkah berikutnya juga
+            -- walk/fall dan arah x tidak berbalik
             local runTarget = b
             local j = i
-            while j + 1 <= #path and path[j + 1].y >= path[j].y do
-                -- berhenti memperluas kalau arah x berbalik (biar tidak overshoot jatuh)
+            while j + 1 <= #path do
+                local nk = path[j + 1].kind
+                if nk ~= "walk" and nk ~= "fall" and nk ~= nil then break end
                 if (path[j + 1].x - path[j].x) * (runTarget.x - a.x) < 0 then break end
                 j = j + 1
                 runTarget = path[j]
@@ -757,10 +859,14 @@ function Gc.describePath(path)
     local i = 2
     while i <= #path do
         local a, b = path[i - 1], path[i]
-        if b.y < a.y then
+        local kind = b.kind
+        if kind == "gap" then
+            parts[#parts + 1] = "lompat lubang"
+            i = i + 1
+        elseif kind == "jump" or kind == "stair" or (kind == nil and b.y < a.y) then
             parts[#parts + 1] = "lompat naik"
             i = i + 1
-        elseif b.y > a.y then
+        elseif kind == "fall" or (kind == nil and b.y > a.y) then
             parts[#parts + 1] = "jatuh"
             i = i + 1
         else
@@ -768,10 +874,11 @@ function Gc.describePath(path)
             local n = 0
             while i <= #path do
                 local p, c = path[i - 1], path[i]
-                if c.y ~= p.y or (c.x - p.x) ~= dirSign then break end
+                if c.kind ~= "walk" or (c.x - p.x) ~= dirSign then break end
                 n = n + 1
                 i = i + 1
             end
+            if n == 0 then n = 1 i = i + 1 end
             parts[#parts + 1] = "jalan " .. (dirSign > 0 and "kanan" or "kiri") .. " " .. tostring(n)
         end
     end

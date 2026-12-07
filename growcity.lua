@@ -1,4 +1,11 @@
--- GrowCity v0.6.4 (Jalur Restart) — ATURAN GERAK PORTING k.lua
+-- GrowCity v0.7.0 (Jalur Restart) — FACTORY / PABRIK
+-- v0.7.0: Tab Factory porting siklus Pabrik k.lua — PANEN (seed
+-- ditahan, baris dicatat) -> BREAK (block >= breakAt: place+break di
+-- posisi break sampai habis / seed cap 190) -> TANAM (ikuti baris
+-- panen) -> TUNGGU. Ada Urutan Panen + Zona Kerja (Akun ke / Jumlah
+-- akun). Block dicari otomatis dari seed. Drop seed BELUM termasuk
+-- (aksi drop item belum teruji di GrowCity).
+-- v0.6.4: ATURAN GERAK PORTING k.lua
 -- v0.6.4: model gerakan v0.6.0-0.6.3 terlalu lemah (cuma bisa naik
 -- kalau lantai PAS 2 baris) -> "tidak ada jalan" di world yang
 -- lantainya 3 baris / berlubang selevel. Sekarang aturan geraknya
@@ -65,7 +72,7 @@
 -- Folder config in-game proyek ini: KzoyzCity.
 
 local Gc = {}
-Gc.version = "0.6.4"
+Gc.version = "0.7.0"
 Gc.alive = true
 Gc.refs = {}
 Gc.api = {}
@@ -990,6 +997,7 @@ end
 
 function Gc.startFarmer()
     if F.running then return end
+    if Gc.factory and Gc.factory.running then Gc.stopFactory() end
     if not (Gc.refs.world and Gc.refs.tree and Gc.api.tryBreak) then
         fStatus("refs belum lengkap — tunggu terhubung dulu")
         return
@@ -1136,6 +1144,380 @@ end
 function Gc.stopFarmer()
     if not F.running then return end
     F.running = false
+    Gc.onPlan = nil
+    Gc.stopMove()
+end
+
+--------------------------------------------------------------------
+-- FACTORY / PABRIK (v0.7.0) — porting siklus Pabrik k.lua:
+--   PANEN : panen semua pohon ripe di zona; seed DITAHAN (tidak
+--           ditanam ulang di fase ini); baris panen dicatat.
+--   BREAK : kalau block >= breakAt (atau pohon habis total, atau
+--           seed hampir penuh): pergi ke posisi break, place+break
+--           block di tile kerja samping posisi sampai block habis.
+--   TANAM : tanam seed ke tile kosong — baris bekas panen dulu
+--           (Ikuti Baris Panen), lalu baris zona lainnya.
+--   TUNGGU: tunggu ada pohon ripe lagi, kembali ke PANEN.
+-- Zona Kerja: baris lahan dibagi rata dari atas antar akun
+-- (zoneIndex/zoneCount), persis konsep Zona Kerja AmbaHub.
+-- Drop seed TIDAK termasuk v0.7.0 (aksi drop item belum teruji).
+--------------------------------------------------------------------
+Gc.factory = {
+    running = false,
+    phase = "-",
+    seedId = nil,
+    blockId = nil,
+    breakAt = 170,
+    cap = 190,
+    breakX = -1,
+    breakY = -1,
+    order = "Terdekat",
+    zoneIndex = 1,
+    zoneCount = 1,
+    status = "-",
+    nHarvest = 0,
+    nPlant = 0,
+    nBreak = 0,
+    harvestRows = {},
+}
+local P = Gc.factory
+
+local function pStatus(s)
+    P.status = s
+    logLine("Factory: " .. s)
+end
+
+-- Cari block dari seed: field ItemDB -> nama (buang " Seed") -> id-1.
+function Gc.blockOfSeed(seedId)
+    if not seedId then return nil end
+    local e = Gc.itemEntry(seedId)
+    if e then
+        for _, f in ipairs({ "block", "blockId", "item", "itemId", "growsInto" }) do
+            if type(e[f]) == "number" and e[f] > 0 then return e[f] end
+        end
+        if type(e.name) == "string" then
+            local base = e.name:gsub(" Seed$", "")
+            if base ~= e.name then
+                local db = Gc.refs.itemDB
+                if db then
+                    for id, ent in pairs(db) do
+                        if type(ent) == "table" and ent.name == base then
+                            return tonumber(id)
+                        end
+                    end
+                end
+            end
+        end
+    end
+    if seedId > 1 and Gc.itemEntry(seedId - 1) then return seedId - 1 end
+    return nil
+end
+
+-- Semua baris yang punya pohon atau tile tanam-able, menaik.
+local function factoryRows()
+    local rows, seen = {}, {}
+    for _, t in ipairs(Gc.treesList()) do
+        if not seen[t.ty] then
+            seen[t.ty] = true
+            rows[#rows + 1] = t.ty
+        end
+    end
+    for ty = 1, 58 do
+        if not seen[ty] then
+            for tx = 0, 99 do
+                if Gc.tileAt(tx, ty) == 0 and navGround(tx, ty + 1) then
+                    seen[ty] = true
+                    rows[#rows + 1] = ty
+                    break
+                end
+            end
+        end
+    end
+    table.sort(rows)
+    return rows
+end
+
+-- Irisan zona akun ini dari daftar baris (dari atas).
+local function zoneSlice(rows)
+    if (P.zoneCount or 1) <= 1 or #rows == 0 then return rows end
+    local per = math.ceil(#rows / P.zoneCount)
+    local k = P.zoneIndex or 1
+    if k < 1 then k = 1 end
+    if k > P.zoneCount then k = P.zoneCount end
+    local out = {}
+    local from = (k - 1) * per + 1
+    local to = math.min(#rows, k * per)
+    for i = from, to do out[#out + 1] = rows[i] end
+    return out
+end
+
+local function sortTreesFactory(list, myTx, myTy)
+    if P.order == "Bawah dulu" then
+        table.sort(list, function(a, b)
+            if a.ty ~= b.ty then return a.ty > b.ty end
+            return a.tx < b.tx
+        end)
+    elseif P.order == "Atas dulu" then
+        table.sort(list, function(a, b)
+            if a.ty ~= b.ty then return a.ty < b.ty end
+            return a.tx < b.tx
+        end)
+    else
+        table.sort(list, function(a, b)
+            local da = math.abs(a.ty - myTy) * 8 + math.abs(a.tx - myTx)
+            local db = math.abs(b.ty - myTy) * 8 + math.abs(b.tx - myTx)
+            return da < db
+        end)
+    end
+end
+
+local function collectDropsFactory(tx, ty)
+    local drops = dropsNear(tx, ty, 3)
+    for _, d in ipairs(drops) do
+        if not P.running then return end
+        local dtx = math.floor(d.x - 0.5)
+        if Gc.tile() ~= dtx then Gc.moveTo(dtx) end
+        task.wait(0.25)
+    end
+end
+
+local function factoryPlantPhase(inZone)
+    P.phase = "TANAM"
+    -- Urutan baris: baris panen dulu (sesuai urutan panen), lalu sisa zona.
+    local orderedRows, seenRow = {}, {}
+    for _, ry in ipairs(P.harvestRows) do
+        if inZone[ry] and not seenRow[ry] then
+            seenRow[ry] = true
+            orderedRows[#orderedRows + 1] = ry
+        end
+    end
+    local rest = factoryRows()
+    if P.order == "Bawah dulu" then
+        table.sort(rest, function(a, b) return a > b end)
+    else
+        table.sort(rest)
+    end
+    for _, ry in ipairs(rest) do
+        if inZone[ry] and not seenRow[ry] then
+            seenRow[ry] = true
+            orderedRows[#orderedRows + 1] = ry
+        end
+    end
+    local treeSet = {}
+    for _, t in ipairs(Gc.treesList()) do treeSet[t.tx .. "," .. t.ty] = true end
+    local planted = 0
+    for _, ry in ipairs(orderedRows) do
+        if not P.running then return end
+        if Gc.invCount(P.seedId) <= 0 then
+            pStatus("TANAM: seed habis")
+            return
+        end
+        local xs = {}
+        for tx = 0, 99 do
+            if Gc.tileAt(tx, ry) == 0 and navGround(tx, ry + 1) and not treeSet[tx .. "," .. ry] then
+                xs[#xs + 1] = tx
+            end
+        end
+        if P.order == "Terdekat" then
+            local myTx = Gc.tile()
+            table.sort(xs, function(a, b) return math.abs(a - (myTx or 0)) < math.abs(b - (myTx or 0)) end)
+        end
+        for _, tx in ipairs(xs) do
+            if not P.running then return end
+            if planted >= 200 then return end
+            if Gc.invCount(P.seedId) <= 0 then
+                pStatus("TANAM: seed habis")
+                return
+            end
+            if approachTile(tx, ry) then
+                pStatus("TANAM: tanam di " .. tostring(tx) .. "," .. tostring(ry))
+                local okP = Gc.plantTile(tx, ry, P.seedId)
+                if okP then
+                    P.nPlant = P.nPlant + 1
+                    planted = planted + 1
+                    treeSet[tx .. "," .. ry] = true
+                end
+                task.wait(F.plantMs / 1000)
+            end
+        end
+    end
+end
+
+local function factoryBreakPhase(blockId)
+    P.phase = "BREAK"
+    if P.breakX < 0 then
+        pStatus("BREAK dilewati: posisi break belum diatur (atur di Tab Factory)")
+        return
+    end
+    pStatus("BREAK: jalan ke posisi break " .. tostring(P.breakX) .. "," .. tostring(P.breakY))
+    if not Gc.navigateTo(P.breakX, P.breakY) then
+        pStatus("BREAK: posisi break tidak terjangkau — fase dilewati")
+        return
+    end
+    local wtx = nil
+    for _, cand in ipairs({ P.breakX + 1, P.breakX - 1 }) do
+        if cand >= 0 and cand <= 99 and Gc.tileAt(cand, P.breakY) == 0 and navGround(cand, P.breakY + 1) then
+            wtx = cand
+            break
+        end
+    end
+    if not wtx then
+        pStatus("BREAK: tidak ada tile kerja kosong di samping posisi break")
+        return
+    end
+    local lastAct = os.clock()
+    while P.running and Gc.alive do
+        if Gc.invCount(blockId) <= 0 then
+            pStatus("BREAK: block habis")
+            break
+        end
+        if Gc.invCount(P.seedId) >= P.cap then
+            pStatus("BREAK: seed hampir penuh (cap " .. tostring(P.cap) .. ") — berhenti break")
+            break
+        end
+        if os.clock() - lastAct > 8 then
+            pStatus("BREAK: 8 detik tanpa aksi — fase selesai")
+            break
+        end
+        local myTx, myTy = Gc.tile()
+        if myTx ~= P.breakX or myTy ~= P.breakY then
+            if not Gc.navigateTo(P.breakX, P.breakY) then break end
+        end
+        pStatus("BREAK: place+break " .. Gc.itemName(blockId) .. " (sisa block " .. tostring(Gc.invCount(blockId)) .. ")")
+        local okPlace = Gc.placeTile(wtx, P.breakY, blockId)
+        if okPlace then
+            local okBreak = Gc.breakTile(wtx, P.breakY)
+            if okBreak then
+                P.nBreak = P.nBreak + 1
+                lastAct = os.clock()
+                Gc.moveTo(wtx)
+                task.wait(0.25)
+                Gc.moveTo(P.breakX)
+            end
+        end
+        task.wait(0.2)
+    end
+end
+
+local function factoryLoop()
+    while P.running and Gc.alive do
+        local blockId = P.blockId or Gc.blockOfSeed(P.seedId)
+        P.blockId = blockId
+        local rows = zoneSlice(factoryRows())
+        local inZone = {}
+        for _, ry in ipairs(rows) do inZone[ry] = true end
+        -- ===== PANEN =====
+        P.phase = "PANEN"
+        P.harvestRows = {}
+        local rowSet = {}
+        local ripe = {}
+        for _, t in ipairs(Gc.treesList()) do
+            if inZone[t.ty] and Gc.isRipe(t.rec) == true then ripe[#ripe + 1] = t end
+        end
+        local myTx, myTy = Gc.tile()
+        sortTreesFactory(ripe, myTx or 0, myTy or 0)
+        if #ripe == 0 then
+            pStatus("PANEN: tidak ada pohon ripe di zona")
+        end
+        for _, t in ipairs(ripe) do
+            if not P.running then break end
+            pStatus("PANEN: navigasi ke pohon " .. tostring(t.tx) .. "," .. tostring(t.ty))
+            if approachTile(t.tx, t.ty) then
+                local okB = Gc.breakTile(t.tx, t.ty)
+                if okB then
+                    P.nHarvest = P.nHarvest + 1
+                    if not rowSet[t.ty] then
+                        rowSet[t.ty] = true
+                        P.harvestRows[#P.harvestRows + 1] = t.ty
+                    end
+                    collectDropsFactory(t.tx, t.ty)
+                end
+                task.wait(F.harvestMs / 1000)
+            else
+                pStatus("PANEN: pohon " .. tostring(t.tx) .. "," .. tostring(t.ty) .. " tidak terjangkau — lewati")
+            end
+        end
+        if not P.running then break end
+        -- ===== BREAK? =====
+        if blockId then
+            local blockCount = Gc.invCount(blockId)
+            local seedCount = Gc.invCount(P.seedId)
+            local totalTrees = #Gc.treesList()
+            if blockCount > 0 and (blockCount >= P.breakAt or totalTrees == 0 or seedCount >= P.cap - 10) then
+                factoryBreakPhase(blockId)
+            end
+        end
+        if not P.running then break end
+        -- ===== TANAM =====
+        if Gc.invCount(P.seedId) > 0 then
+            factoryPlantPhase(inZone)
+        else
+            P.phase = "TANAM"
+            pStatus("TANAM dilewati: seed habis")
+        end
+        if not P.running then break end
+        -- ===== TUNGGU =====
+        P.phase = "TUNGGU"
+        pStatus("TUNGGU: menunggu pohon siap...")
+        local waited = 0
+        while P.running and Gc.alive and waited < 600 do
+            local anyRipe = false
+            for _, t in ipairs(Gc.treesList()) do
+                if inZone[t.ty] and Gc.isRipe(t.rec) == true then
+                    anyRipe = true
+                    break
+                end
+            end
+            if anyRipe then break end
+            task.wait(3)
+            waited = waited + 3
+        end
+    end
+end
+
+function Gc.startFactory()
+    if P.running then return end
+    if not (Gc.refs.world and Gc.refs.tree and Gc.api.tryBreak) then
+        pStatus("refs belum lengkap — tunggu terhubung dulu")
+        return
+    end
+    if not P.seedId then
+        pStatus("pilih dulu seed pabrik")
+        if Gc.ui.factoryToggle then pcall(function() Gc.ui.factoryToggle:SetValue(false) end) end
+        return
+    end
+    if Gc.invCount(P.seedId) <= 0 and #Gc.treesList() == 0 then
+        pStatus("seed habis & tidak ada pohon — isi seed dulu")
+        if Gc.ui.factoryToggle then pcall(function() Gc.ui.factoryToggle:SetValue(false) end) end
+        return
+    end
+    local okSel, errSel = Gc.selectId(P.seedId)
+    if not okSel then
+        pStatus("gagal memilih seed: " .. tostring(errSel))
+        if Gc.ui.factoryToggle then pcall(function() Gc.ui.factoryToggle:SetValue(false) end) end
+        return
+    end
+    P.blockId = Gc.blockOfSeed(P.seedId)
+    if F.running then Gc.stopFarmer() end
+    P.running = true
+    Gc.onPlan = function(desc, tx, ty)
+        pStatus("rute ke " .. tostring(tx) .. "," .. tostring(ty) .. ": " .. desc)
+    end
+    pStatus("mulai... (block: " .. (P.blockId and (tostring(P.blockId) .. " " .. Gc.itemName(P.blockId)) or "tidak ketemu") .. ")")
+    task.spawn(function()
+        local ok, err = pcall(factoryLoop)
+        if not ok then pStatus("ERROR: " .. tostring(err)) end
+        P.running = false
+        P.phase = "-"
+        Gc.onPlan = nil
+        if Gc.ui.factoryToggle then pcall(function() Gc.ui.factoryToggle:SetValue(false) end) end
+    end)
+end
+
+function Gc.stopFactory()
+    if not P.running then return end
+    P.running = false
+    P.phase = "-"
     Gc.onPlan = nil
     Gc.stopMove()
 end
@@ -1507,6 +1889,7 @@ local function buildWindUI(WindUI)
             Title = "Refresh daftar seed",
             Callback = function()
                 if Gc.populateSeeds then Gc.populateSeeds() end
+        if Gc.populateFactorySeeds then Gc.populateFactorySeeds() end
             end,
         })
     end)
@@ -1531,6 +1914,110 @@ local function buildWindUI(WindUI)
             Callback = function(v)
                 v = tonumber(v)
                 if v then F.plantMs = math.floor(v) end
+            end,
+        })
+    end)
+
+    -- TAB FACTORY -----------------------------------------------------------
+    local factoryTab = makeTab("Factory", "factory", "factory")
+    local pBoxCtl = box(factoryTab, "Kontrol", true)
+    local pBoxBreak = box(factoryTab, "Posisi Break", true)
+    safeUi(function()
+        Gc.ui.factoryStatus = factoryTab:Paragraph({ Title = "Status Factory", Desc = "-" })
+    end)
+    safeUi(function()
+        Gc.ui.factoryToggle = pBoxCtl:Toggle({
+            Title = "Jalankan Factory",
+            Desc = "Siklus PANEN -> BREAK -> TANAM -> TUNGGU ala Pabrik k.lua (seed ditahan pas panen)",
+            Value = false,
+            Callback = function(on)
+                if on then Gc.startFactory() else Gc.stopFactory() end
+            end,
+        })
+    end)
+    safeUi(function()
+        Gc.ui.factorySeedDropdown = pBoxCtl:Dropdown({
+            Title = "Seed pabrik",
+            Desc = "Block-nya dicari otomatis (contoh: Dirt Seed -> Dirt)",
+            Values = { "(memuat...)" },
+            Callback = function(opt)
+                local id = tonumber(string.match(opt or "", "%[(%d+)%]$"))
+                if id then
+                    P.seedId = id
+                    P.blockId = Gc.blockOfSeed(id)
+                    logLine("Factory: seed dipilih " .. tostring(id) .. " " .. Gc.itemName(id)
+                        .. " | block " .. (P.blockId and (tostring(P.blockId) .. " " .. Gc.itemName(P.blockId)) or "?"))
+                end
+            end,
+        })
+    end)
+    safeUi(function()
+        pBoxCtl:Button({
+            Title = "Refresh daftar seed",
+            Callback = function()
+                if Gc.populateFactorySeeds then Gc.populateFactorySeeds() end
+            end,
+        })
+    end)
+    safeUi(function()
+        pBoxCtl:Dropdown({
+            Title = "Urutan panen",
+            Desc = "Terdekat / Bawah dulu / Atas dulu (sapu per baris)",
+            Values = { "Terdekat", "Bawah dulu", "Atas dulu" },
+            Value = P.order,
+            Callback = function(opt)
+                if opt then P.order = opt end
+            end,
+        })
+    end)
+    safeUi(function()
+        pBoxCtl:Slider({
+            Title = "Mulai BREAK saat block >=",
+            Desc = "Fase break jalan saat block hasil panen mencapai angka ini",
+            Step = 10,
+            Value = { Min = 20, Max = 199, Default = P.breakAt },
+            Callback = function(v)
+                v = tonumber(v)
+                if v then P.breakAt = math.floor(v) end
+            end,
+        })
+    end)
+    safeUi(function()
+        pBoxCtl:Slider({
+            Title = "Akun ke (Zona Kerja)",
+            Desc = "Nomor akun ini di world yang sama; baris dibagi rata dari atas",
+            Step = 1,
+            Value = { Min = 1, Max = 20, Default = P.zoneIndex },
+            Callback = function(v)
+                v = tonumber(v)
+                if v then P.zoneIndex = math.floor(v) end
+            end,
+        })
+    end)
+    safeUi(function()
+        pBoxCtl:Slider({
+            Title = "Jumlah akun (Zona Kerja)",
+            Desc = "Berapa akun kerja bareng di world ini; 1 = zona mati (semua baris sendiri)",
+            Step = 1,
+            Value = { Min = 1, Max = 20, Default = P.zoneCount },
+            Callback = function(v)
+                v = tonumber(v)
+                if v then P.zoneCount = math.floor(v) end
+            end,
+        })
+    end)
+    safeUi(function()
+        pBoxBreak:Button({
+            Title = "Pakai posisi sekarang untuk break",
+            Desc = "Berdiri di tempat break (tile kerja = kosong di kanan/kiri posisi ini), lalu tekan",
+            Callback = function()
+                local tx, ty = Gc.tile()
+                if not tx then
+                    logLine("Factory: posisi belum terbaca")
+                    return
+                end
+                P.breakX, P.breakY = tx, ty
+                pStatus("posisi break diatur ke " .. tostring(tx) .. "," .. tostring(ty))
             end,
         })
     end)
@@ -1642,9 +2129,31 @@ function Gc.populateSeeds()
     logLine("Daftar seed Farmer diperbarui (" .. tostring(#values) .. " pilihan)")
 end
 
+function Gc.populateFactorySeeds()
+    local dd = Gc.ui.factorySeedDropdown
+    if not dd then return end
+    local values = {}
+    local inv = Gc.refs.inv
+    if inv and inv.order then
+        for _, id in ipairs(inv.order) do
+            local e = Gc.itemEntry(id)
+            if e and e.kind == "seed" and Gc.invCount(id) > 0 then
+                values[#values + 1] = tostring(e.name) .. " [" .. tostring(id) .. "]"
+            end
+        end
+    end
+    if #values == 0 then values = { "(tidak ada seed)" } end
+    local ok = pcall(function() dd:Refresh(values) end)
+    if not ok then
+        pcall(function() dd:SetValues(values) end)
+    end
+    logLine("Daftar seed Factory diperbarui (" .. tostring(#values) .. " pilihan)")
+end
+
 function Gc.unload()
     Gc.alive = false
     Gc.stopFarmer()
+    if Gc.stopFactory then Gc.stopFactory() end
     Gc.stopMove()
     if Window then pcall(function() Window:Destroy() end) Window = nil end
     if fallbackGui then pcall(function() fallbackGui:Destroy() end) fallbackGui = nil end
@@ -1711,6 +2220,14 @@ task.spawn(function()
             local fTxt = F.status .. " | Panen: " .. tostring(F.nHarvest) .. " | Tanam: " .. tostring(F.nPlant)
                 .. " | Seed: " .. (F.seedId and (tostring(F.seedId) .. " " .. Gc.itemName(F.seedId) .. " (stok " .. tostring(Gc.invCount(F.seedId)) .. ")") or "-")
             pcall(function() Gc.ui.farmerStatus:SetDesc(fTxt) end)
+        end
+        if Gc.ui.factoryStatus then
+            local pTxt = "Fase " .. P.phase .. " | " .. P.status
+                .. " | Panen: " .. tostring(P.nHarvest) .. " | Tanam: " .. tostring(P.nPlant) .. " | Break: " .. tostring(P.nBreak)
+                .. " | Seed: " .. (P.seedId and (tostring(P.seedId) .. " " .. Gc.itemName(P.seedId) .. " (stok " .. tostring(Gc.invCount(P.seedId)) .. ")") or "-")
+                .. " | Block: " .. (P.blockId and (tostring(P.blockId) .. " " .. Gc.itemName(P.blockId) .. " (stok " .. tostring(Gc.invCount(P.blockId)) .. ")") or "-")
+                .. " | Break di: " .. (P.breakX >= 0 and (tostring(P.breakX) .. "," .. tostring(P.breakY)) or "belum diatur")
+            pcall(function() Gc.ui.factoryStatus:SetDesc(pTxt) end)
         end
         watch = watch + 1
         if watch >= 6 then

@@ -1,4 +1,13 @@
--- GrowCity v0.6.1 (Jalur Restart) — FIX MACET FASE TANAM
+-- GrowCity v0.6.2 (Jalur Restart) — LOMPAT DI-HOLD + A* DIBATASI + RUTE DITAMPILKAN
+-- v0.6.2: (temuan user 7 Des) lompat di game ini variabel — makin lama
+-- Space ditahan makin tinggi. Tap 0,15 dtk lama = lompatan pendek,
+-- gagal naik 1 tile -> siklus replan diam. Sekarang Space DI-HOLD
+-- sampai puncak lompatan (dilepas saat mulai turun / maks 0,5 dtk) di
+-- jumpToStance, moveTo, dan Gc.jump. A* dikasih cap ekspansi 1500
+-- node (target jauh/tak terjangkau langsung menyerah, bukan mikir
+-- lama). Gc.describePath + Gc.onPlan: rencana rute ditampilkan di
+-- status sebelum jalan ("jalan kanan 5 -> jatuh -> lompat naik").
+-- v0.6.1: FIX MACET FASE TANAM
 -- v0.6.1: fase tanam TIDAK lagi memanggil Gc.treeAt (pemindaian getgc
 -- penuh) untuk setiap tile — daftar posisi pohon diambil SEKALI jadi
 -- treeSet lalu dicek lokal. Di v0.6.0 world besar = ribuan scan berat
@@ -38,7 +47,7 @@
 -- Folder config in-game proyek ini: KzoyzCity.
 
 local Gc = {}
-Gc.version = "0.6.1"
+Gc.version = "0.6.2"
 Gc.alive = true
 Gc.refs = {}
 Gc.api = {}
@@ -405,7 +414,8 @@ function Gc.holdKey(keyName, seconds)
 end
 
 function Gc.jump()
-    return Gc.holdKey("Space", 0.15)
+    -- Lompat variabel: tahan Space lebih lama = lebih tinggi (user 7 Des).
+    return Gc.holdKey("Space", 0.35)
 end
 
 --------------------------------------------------------------------
@@ -446,8 +456,9 @@ function Gc.moveTo(tx, timeout)
                         releaseKey()
                         return false, "terhalang (sudah lompat 6x)"
                     end
+                    -- Space DI-HOLD 0,35 dtk: lompat variabel, tap pendek kurang tinggi.
                     pcall(function() VIM:SendKeyEvent(true, Enum.KeyCode.Space, false, game) end)
-                    task.wait(0.15)
+                    task.wait(0.35)
                     pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.Space, false, game) end)
                 end
             else
@@ -543,8 +554,10 @@ function Gc.findPath(sx, sy, tx, ty)
         end
         return out
     end
-    local guard = 0
-    while #open > 0 and guard < 20000 do
+    -- Cap ekspansi (v0.6.2): target jauh/tak terjangkau menyerah cepat
+    -- (maks 1500 node dibuka) daripada mikir lama sambil karakter diam.
+    local guard, expansions = 0, 0
+    while #open > 0 and guard < 20000 and expansions < 1500 do
         guard = guard + 1
         local bi, cur = 1, open[1]
         for i = 2, #open do
@@ -554,6 +567,7 @@ function Gc.findPath(sx, sy, tx, ty)
         local ck = key(cur.x, cur.y)
         if not closed[ck] then
             closed[ck] = true
+            expansions = expansions + 1
             if cur.x == tx and cur.y == ty then
                 local path = {}
                 local cx, cy = tx, ty
@@ -579,6 +593,9 @@ function Gc.findPath(sx, sy, tx, ty)
 end
 
 -- Lompat ke stance 1 tingkat di atas (target bersebelahan / lurus).
+-- Space DI-HOLD sampai puncak lompatan (lompat variabel — temuan user
+-- 7 Des: tap pendek = lompatan pendek, gagal naik 1 tile). Dilepas
+-- saat posisi y mulai turun lagi, atau sesudah 0,5 dtk paling lama.
 local function jumpToStance(target)
     local myTx = Gc.tile()
     if not myTx then return false end
@@ -586,12 +603,20 @@ local function jumpToStance(target)
     local dirName = nil
     if dir > 0 then dirName = "D" elseif dir < 0 then dirName = "A" end
     if dirName then pressKey(dirName) end
-    local deadline = os.clock() + 1.8
-    local jumped = false
+    local deadline = os.clock() + 2.2
+    local jumped, spaceHeld = false, false
+    local minPy, holdStart = nil, 0
+    local function releaseSpace()
+        if spaceHeld then
+            spaceHeld = false
+            pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.Space, false, game) end)
+        end
+    end
     while Gc.alive and not Gc.navCancel and os.clock() < deadline do
         local px, py = Gc.pos()
         local cx, cy = Gc.tile()
         if cx == target.x and cy == target.y then
+            releaseSpace()
             releaseKey()
             return true
         end
@@ -599,13 +624,20 @@ local function jumpToStance(target)
             local near = (dirName == nil) or math.abs(px - (target.x + 1.0)) < 1.15
             if near then
                 jumped = true
+                spaceHeld = true
+                minPy = py
+                holdStart = os.clock()
                 pcall(function() VIM:SendKeyEvent(true, Enum.KeyCode.Space, false, game) end)
-                task.wait(0.15)
-                pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.Space, false, game) end)
+            end
+        elseif spaceHeld and py then
+            if py < minPy then minPy = py end
+            if py > minPy + 0.08 or os.clock() - holdStart > 0.5 then
+                releaseSpace()
             end
         end
         task.wait(0.05)
     end
+    releaseSpace()
     releaseKey()
     local cx, cy = Gc.tile()
     return cx == target.x and cy == target.y
@@ -645,7 +677,36 @@ local function executePath(path)
     return true
 end
 
+-- Ringkasan rute buat manusia: "jalan kanan 5 -> jatuh -> lompat naik".
+function Gc.describePath(path)
+    if not path or #path < 2 then return "sudah di tujuan" end
+    local parts = {}
+    local i = 2
+    while i <= #path do
+        local a, b = path[i - 1], path[i]
+        if b.y < a.y then
+            parts[#parts + 1] = "lompat naik"
+            i = i + 1
+        elseif b.y > a.y then
+            parts[#parts + 1] = "jatuh"
+            i = i + 1
+        else
+            local dirSign = (b.x > a.x) and 1 or -1
+            local n = 0
+            while i <= #path do
+                local p, c = path[i - 1], path[i]
+                if c.y ~= p.y or (c.x - p.x) ~= dirSign then break end
+                n = n + 1
+                i = i + 1
+            end
+            parts[#parts + 1] = "jalan " .. (dirSign > 0 and "kanan" or "kiri") .. " " .. tostring(n)
+        end
+    end
+    return table.concat(parts, " -> ")
+end
+
 -- Navigasi penuh ke tile badan (tx, ty): A* + eksekusi + replan maks 3x.
+-- Gc.onPlan(desc, tx, ty) dipanggil sekali dengan rencana rute pertama.
 function Gc.navigateTo(tx, ty)
     Gc.navCancel = false
     local sx0, sy0 = Gc.tile()
@@ -653,12 +714,17 @@ function Gc.navigateTo(tx, ty)
     if sx0 == tx and sy0 == ty then return true end
     local deadline = os.clock() + 90
     local replans = 0
+    local planned = false
     while Gc.alive and not Gc.navCancel and os.clock() < deadline do
         local sx, sy = Gc.tile()
         if sx == tx and sy == ty then releaseKey() return true end
         local path = Gc.findPath(sx, sy, tx, ty)
         if not path then
             return false, "tidak ada jalan ke " .. tostring(tx) .. "," .. tostring(ty)
+        end
+        if not planned then
+            planned = true
+            if Gc.onPlan then pcall(Gc.onPlan, Gc.describePath(path), tx, ty) end
         end
         if executePath(path) then
             local fx, fy = Gc.tile()
@@ -769,6 +835,9 @@ function Gc.startFarmer()
         fStatus("seed " .. tostring(F.seedId) .. " " .. Gc.itemName(F.seedId) .. " siap di slot cepat")
     end
     F.running = true
+    Gc.onPlan = function(desc, tx, ty)
+        fStatus("rute ke " .. tostring(tx) .. "," .. tostring(ty) .. ": " .. desc)
+    end
     fStatus("mulai...")
     task.spawn(function()
         while F.running and Gc.alive do
@@ -887,6 +956,7 @@ end
 function Gc.stopFarmer()
     if not F.running then return end
     F.running = false
+    Gc.onPlan = nil
     Gc.stopMove()
 end
 
@@ -1154,7 +1224,11 @@ local function buildWindUI(WindUI)
                 local txT, tyT = tonumber(xs), tonumber(ys)
                 setTestResult("navigasi ke " .. tostring(txT) .. "," .. tostring(tyT) .. "...")
                 task.spawn(function()
+                    Gc.onPlan = function(desc)
+                        setTestResult("rute ke " .. tostring(txT) .. "," .. tostring(tyT) .. ": " .. desc)
+                    end
                     local ok, err = Gc.navigateTo(txT, tyT)
+                    Gc.onPlan = nil
                     local nowTx, nowTy = Gc.tile()
                     setTestResult(ok and ("BERHASIL: sampai di tile " .. tostring(nowTx) .. "," .. tostring(nowTy))
                         or ("GAGAL navigasi: " .. tostring(err) .. " (posisi " .. tostring(nowTx) .. "," .. tostring(nowTy) .. ")"))
@@ -1179,7 +1253,11 @@ local function buildWindUI(WindUI)
                 if not best then setTestResult("tidak ada pohon ripe terbaca") return end
                 setTestResult("navigasi ke pohon ripe di " .. tostring(best.tx) .. "," .. tostring(best.ty) .. "...")
                 task.spawn(function()
+                    Gc.onPlan = function(desc, tx2, ty2)
+                        setTestResult("rute ke " .. tostring(tx2) .. "," .. tostring(ty2) .. ": " .. desc)
+                    end
                     local ok = Gc.approachTile(best.tx, best.ty)
+                    Gc.onPlan = nil
                     local nowTx, nowTy = Gc.tile()
                     setTestResult(ok and ("BERHASIL: berhenti di " .. tostring(nowTx) .. "," .. tostring(nowTy) .. " (samping pohon " .. tostring(best.tx) .. "," .. tostring(best.ty) .. ")")
                         or ("GAGAL mencapai pohon (posisi " .. tostring(nowTx) .. "," .. tostring(nowTy) .. ")"))

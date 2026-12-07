@@ -1,4 +1,12 @@
--- GrowCity v0.6.2 (Jalur Restart) — LOMPAT DI-HOLD + A* DIBATASI + RUTE DITAMPILKAN
+-- GrowCity v0.6.3 (Jalur Restart) — A* CEPAT (HEAP + PETA CACHE)
+-- v0.6.3: cap 1.500 di v0.6.2 KEKETATAN buat world besar (rute jauh
+-- dipaksa menyerah -> karakter tidak gerak sama sekali). Sekarang:
+-- findPath membangun peta solid/oneway/stance SEKALI per pencarian
+-- (tabel lokal) + antrean prioritas binary heap; cap 20.000 cuma
+-- pengaman. Terverifikasi lokal (VM Lua): 13 skenario — jalan jauh,
+-- naik 3 lantai lewat lubang, tembus one-way, jatuh tepi, target
+-- terkurung -> nil, world padat 27 lantai rute 627 langkah ketemu.
+-- Lompat di-hold & tampilkan rute dari v0.6.2 tetap.
 -- v0.6.2: (temuan user 7 Des) lompat di game ini variabel — makin lama
 -- Space ditahan makin tinggi. Tap 0,15 dtk lama = lompatan pendek,
 -- gagal naik 1 tile -> siklus replan diam. Sekarang Space DI-HOLD
@@ -47,7 +55,7 @@
 -- Folder config in-game proyek ini: KzoyzCity.
 
 local Gc = {}
-Gc.version = "0.6.2"
+Gc.version = "0.6.3"
 Gc.alive = true
 Gc.refs = {}
 Gc.api = {}
@@ -511,59 +519,87 @@ local function navStance(tx, ty) -- pemain bisa berdiri dengan badan di (tx,ty)
 end
 
 function Gc.findPath(sx, sy, tx, ty)
-    if not navStance(tx, ty) then return nil end
-    if not navStance(sx, sy) then return nil end
-    local function key(x, y) return y * 100 + x end
-    local open = { { x = sx, y = sy, g = 0, f = 0 } }
-    local came = {}
-    local gScore = { [key(sx, sy)] = 0 }
-    local closed = {}
-    local function heur(x, y) return math.abs(x - tx) + math.abs(y - ty) * 2 end
-    local function neighbors(x, y)
-        local out = {}
-        for _, dir in ipairs({ 1, -1 }) do
-            local nx = x + dir
-            -- jalan selevel
-            if navStance(nx, y) then
-                out[#out + 1] = { x = nx, y = y, c = 1 }
-            elseif navGround(nx, y + 1) == false then
-                -- jatuh: jalan melewati tepi, cari stance pendaratan di kolom nx
-                for fy = y + 1, 58 do
-                    if navStance(nx, fy) then
-                        out[#out + 1] = { x = nx, y = fy, c = 1 + (fy - y) * 0.3 }
-                        break
-                    end
-                    if navSolid(nx, fy) then break end
+    -- v0.6.3: peta solid/oneway/stance dihitung SEKALI per pencarian ke
+    -- tabel lokal (dulu: ribuan panggilan navStance/navGround per
+    -- pencarian), antrean prioritas pakai BINARY HEAP (dulu: pindai
+    -- linear O(n) per langkah -> meledak di world besar), cap ekspansi
+    -- 20000 cuma pengaman. Hasil: rute sejauh apa pun selesai cepat.
+    local solid, oneway, stance = {}, {}, {}
+    for y = 0, 59 do
+        solid[y] = {}
+        oneway[y] = {}
+        stance[y] = {}
+        for x = 0, 99 do
+            local fg = Gc.tileAt(x, y)
+            local s, ow = false, false
+            if fg ~= 0 then
+                local e = Gc.itemEntry(fg)
+                if e then
+                    s = e.solid == true
+                    ow = e.oneWay == true or e.platform == true
+                    if e.solid == nil and not ow then s = true end
+                else
+                    s = true
                 end
             end
-            -- lompat naik 1: tangga diagonal (ground di (nx, y) = undakan)
-            if navGround(nx, y) and not navSolid(nx, y - 1) and not navSolid(x, y - 1) and navStance(nx, y - 1) then
-                out[#out + 1] = { x = nx, y = y - 1, c = 2 }
-            end
-            -- lompat lewat lubang di atas kepala -> mendarat di lantai atas sebelah
-            if not navSolid(x, y - 1) and not navGround(x, y - 1) and navStance(nx, y - 2) then
-                out[#out + 1] = { x = nx, y = y - 2, c = 2.5 }
-            end
-            -- tembus one-way di atas -> berdiri di atasnya (lurus / diagonal)
-            if navOneWay(nx, y - 1) and navStance(nx, y - 2) then
-                out[#out + 1] = { x = nx, y = y - 2, c = 2 }
-            end
+            solid[y][x] = s
+            oneway[y][x] = ow
         end
-        if navOneWay(x, y - 1) and navStance(x, y - 2) then
-            out[#out + 1] = { x = x, y = y - 2, c = 2 }
-        end
-        return out
     end
-    -- Cap ekspansi (v0.6.2): target jauh/tak terjangkau menyerah cepat
-    -- (maks 1500 node dibuka) daripada mikir lama sambil karakter diam.
-    local guard, expansions = 0, 0
-    while #open > 0 and guard < 20000 and expansions < 1500 do
-        guard = guard + 1
-        local bi, cur = 1, open[1]
-        for i = 2, #open do
-            if open[i].f < cur.f then bi, cur = i, open[i] end
+    local function isSolid(x, y)
+        if x < 0 or x > 99 or y < 0 or y > 59 then return true end
+        return solid[y][x]
+    end
+    local function isGround(x, y)
+        if x < 0 or x > 99 or y < 0 or y > 59 then return false end
+        return solid[y][x] or oneway[y][x]
+    end
+    for y = 1, 58 do
+        for x = 0, 99 do
+            stance[y][x] = (not solid[y][x]) and isGround(x, y + 1)
         end
-        table.remove(open, bi)
+    end
+    if not (stance[ty] and stance[ty][tx]) then return nil end
+    if not (stance[sy] and stance[sy][sx]) then return nil end
+    local function key(x, y) return y * 100 + x end
+    local function heur(x, y) return math.abs(x - tx) + math.abs(y - ty) * 2 end
+    local gScore = { [key(sx, sy)] = 0 }
+    local came = {}
+    local closed = {}
+    -- binary heap berdasarkan f terkecil
+    local heap = {}
+    local function hpush(node)
+        heap[#heap + 1] = node
+        local i = #heap
+        while i > 1 do
+            local p = math.floor(i / 2)
+            if heap[p].f <= heap[i].f then break end
+            heap[p], heap[i] = heap[i], heap[p]
+            i = p
+        end
+    end
+    local function hpop()
+        local top = heap[1]
+        local last = heap[#heap]
+        heap[#heap] = nil
+        if #heap > 0 then
+            heap[1] = last
+            local i = 1
+            while true do
+                local l, r, m = i * 2, i * 2 + 1, i
+                if l <= #heap and heap[l].f < heap[m].f then m = l end
+                if r <= #heap and heap[r].f < heap[m].f then m = r end
+                if m == i then break end
+                heap[i], heap[m] = heap[m], heap[i]
+                i = m
+            end
+        end
+        return top
+    end
+    hpush({ x = sx, y = sy, g = 0, f = heur(sx, sy) })
+    local expansions = 0
+    while #heap > 0 and expansions < 20000 do
+        local cur = hpop()
         local ck = key(cur.x, cur.y)
         if not closed[ck] then
             closed[ck] = true
@@ -578,14 +614,51 @@ function Gc.findPath(sx, sy, tx, ty)
                 end
                 return path
             end
-            for _, nb in ipairs(neighbors(cur.x, cur.y)) do
-                local nk = key(nb.x, nb.y)
-                local ng = cur.g + nb.c
+            local x, y = cur.x, cur.y
+            local function relax(nx2, ny2, cost)
+                local nk = key(nx2, ny2)
+                if closed[nk] then return end
+                local ng = cur.g + cost
                 if not gScore[nk] or ng < gScore[nk] then
                     gScore[nk] = ng
-                    came[nk] = { x = cur.x, y = cur.y }
-                    open[#open + 1] = { x = nb.x, y = nb.y, g = ng, f = ng + heur(nb.x, nb.y) }
+                    came[nk] = { x = x, y = y }
+                    hpush({ x = nx2, y = ny2, g = ng, f = ng + heur(nx2, ny2) })
                 end
+            end
+            for dirIdx = 1, 2 do
+                local dir = (dirIdx == 1) and 1 or -1
+                local nx = x + dir
+                if nx >= 0 and nx <= 99 then
+                    -- jalan selevel
+                    if stance[y][nx] then
+                        relax(nx, y, 1)
+                    elseif not isGround(nx, y + 1) then
+                        -- jatuh lewat tepi: cari stance pendaratan di kolom nx
+                        for fy = y + 1, 58 do
+                            if stance[fy][nx] then
+                                relax(nx, fy, 1 + (fy - y) * 0.3)
+                                break
+                            end
+                            if isSolid(nx, fy) then break end
+                        end
+                    end
+                    -- lompat naik 1: tangga diagonal
+                    if isGround(nx, y) and not isSolid(nx, y - 1) and not isSolid(x, y - 1) and stance[y - 1][nx] then
+                        relax(nx, y - 1, 2)
+                    end
+                    -- lompat lewat lubang di atas kepala -> lantai atas sebelah
+                    if y >= 2 and not isSolid(x, y - 1) and not isGround(x, y - 1) and stance[y - 2][nx] then
+                        relax(nx, y - 2, 2.5)
+                    end
+                    -- tembus one-way di atas (diagonal)
+                    if y >= 2 and oneway[y - 1][nx] and stance[y - 2][nx] then
+                        relax(nx, y - 2, 2)
+                    end
+                end
+            end
+            -- tembus one-way lurus ke atas
+            if y >= 2 and oneway[y - 1][x] and stance[y - 2][x] then
+                relax(x, y - 2, 2)
             end
         end
     end

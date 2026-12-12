@@ -1,4 +1,4 @@
--- GrowCity v1.1.0 | Port v7.4 (belum tes in-game)
+-- GrowCity v1.1.1 | Port v7.4 + deteksi seed/inventori (belum tes in-game)
 -- Porting dari AmbaHub v7.4 (Growlock, k.lua 13.695 baris): logika
 -- A*/walkTo/farmLoop/Farmer/Pabrik/Growscan disalin UTUH, lapisan
 -- sentuh game diganti adapter GrowCity (tabel Gc) hasil probe R1-R15
@@ -14,6 +14,29 @@ end
 do local oldGc = G.GrowCity if type(oldGc) == "table" and type(oldGc.unload) == "function" then pcall(oldGc.unload) end end
 local Session = {}
 local Gc = { refs = {}, api = {}, kin = {}, facing = 1, dropList = {}, dropWrap = {}, applied = {} } -- state adapter GrowCity (jangan tambah local lepas: batas 200 local executor)
+-- ItemDB GrowCity mungkin berkunci teks ("15") sedangkan mesin k.lua
+-- membaca ItemDB[15] angka. Buat SALINAN dangkal + alias angka untuk
+-- kunci teks yang numerik supaya semua lookup lama jalan tanpa
+-- mengubah 37 titik baca -- tabel asli milik game TIDAK disentuh
+-- (kalau dimutasi, iterasi pairs() di UI game bisa melihat item dobel).
+function Gc.normalizeItemDB(db)
+    if type(db) ~= "table" then return db end
+    local add = nil
+    for k, v in pairs(db) do
+        if type(k) == "string" then
+            local n = tonumber(k)
+            if n and db[n] == nil then
+                add = add or {}
+                add[n] = v
+            end
+        end
+    end
+    if not add then return db end
+    local copy = {}
+    for k, v in pairs(db) do copy[k] = v end
+    for n, v in pairs(add) do copy[n] = v end
+    return copy
+end
 G.__GrowCity = Session
 local function alive()
     return G.__GrowCity == Session
@@ -52,7 +75,7 @@ do
     local m = Shared and Shared:FindFirstChild("ItemDB")
     if m then
         local ok, r = pcall(require, m)
-        if ok and type(r) == "table" then ItemDB = r end
+        if ok and type(r) == "table" then ItemDB = Gc.normalizeItemDB(r) end
     end
 end
 -- GrowCity: Shared.Net / BuyItem / GetGems BELUM terkonfirmasi.
@@ -422,10 +445,26 @@ do
         local out = Gc.slotsArray
         for i = #out, 1, -1 do out[i] = nil end
         local inv = Gc.refs.inv
-        if inv and type(inv.order) == "table" then
-            for _, id in ipairs(inv.order) do
-                local n = Gc.invCountRaw(id)
-                if type(id) == "number" and n > 0 then out[#out + 1] = { id = id, n = n } end
+        if inv then
+            -- order bisa berisi id teks; normalkan ke angka + dedupe.
+            local seen = {}
+            local function push(id)
+                local nid = tonumber(id)
+                if nid and not seen[nid] then
+                    local n = Gc.invCountRaw(nid)
+                    if n > 0 then
+                        seen[nid] = true
+                        out[#out + 1] = { id = nid, n = n }
+                    end
+                end
+            end
+            if type(inv.order) == "table" then
+                for _, id in ipairs(inv.order) do push(id) end
+            end
+            -- Cadangan: item berstok di counts tapi tidak ada di order
+            -- (mis. seed yang baru keambil) tetap harus terdeteksi.
+            if type(inv.counts) == "table" then
+                for id in pairs(inv.counts) do push(id) end
             end
         end
         return out
@@ -681,7 +720,7 @@ do
     function Gc.refresh()
         if not next(ItemDB) then
             local m = reqModule("ItemDB")
-            if m then ItemDB = m end
+            if m then ItemDB = Gc.normalizeItemDB(m) end
         end
         local R = Gc.refs
         R.qbClass = R.qbClass or reqModule("Quickbar")
@@ -9153,7 +9192,7 @@ end)() end
 local Window = I18N.wrap(WindUI:CreateWindow({
     Title = "GrowCity",
     Icon = "sprout",
-    Author = "GrowCity v1.1.0 | Port v7.4",
+    Author = "GrowCity v1.1.1 | Port v7.4",
     Folder = "KzoyzCity",
     Size = UDim2.fromOffset(640, 380),
     Theme = "Dark",
